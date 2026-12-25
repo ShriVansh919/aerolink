@@ -1,0 +1,208 @@
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
+import { HOUR, HOURS_KEPT, type Link, type LinkList, type LiveClick } from '@shared/rules';
+
+export type { Link };
+export type Click = { key: number; link: string; from: string };
+type Notice = { text: string; undo?: () => void };
+
+type State = {
+  /** Null until the server has answered. */
+  links: Link[] | null;
+  failed: boolean;
+  hour: number;
+  /** The newest clicks, latest first. */
+  feed: Click[];
+  demo: boolean;
+  notice: Notice | null;
+};
+
+let state: State = { links: null, failed: false, hour: 0, feed: [], demo: localStorage.getItem('demo') !== 'off', notice: null };
+const listeners = new Set<() => void>();
+
+function set(change: Partial<State>) {
+  state = { ...state, ...change };
+  for (const tell of listeners) tell();
+}
+
+function subscribe(tell: () => void) {
+  listeners.add(tell);
+  return () => void listeners.delete(tell);
+}
+
+export const useStore = () => useSyncExternalStore(subscribe, () => state);
+
+/** Talks to the server. Anything it turns down is thrown as a sentence to show. */
+async function call<T>(method: string, path: string, body?: object): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      headers: body && { 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Can’t reach AeroLink. Try again');
+  }
+  const answer = res.status === 204 ? null : await res.json().catch(() => null);
+  if (!res.ok) throw new Error(answer?.problem ?? 'Something went wrong. Try again');
+  return answer as T;
+}
+
+export async function load() {
+  try {
+    const { hour, links } = await call<LinkList>('GET', '/links');
+    set({ hour, links, failed: false });
+    listen();
+  } catch {
+    set({ failed: true });
+  }
+}
+
+let live: EventSource | null = null;
+
+/** Hears about clicks as they happen. The browser reconnects by itself; the list is reloaded to catch up on what was missed. */
+function listen() {
+  if (live) return;
+  live = new EventSource('/api/live');
+  let dropped = false;
+  live.onerror = () => (dropped = true);
+  live.onopen = () => {
+    if (dropped) void load();
+    dropped = false;
+  };
+  live.onmessage = (event) => arrive(JSON.parse(event.data) as LiveClick);
+}
+
+/** Moves the hourly counts along when the clock has passed into a new hour. */
+function shift(hours: number[], passed: number) {
+  return passed > 0 ? [...hours, ...Array<number>(Math.min(passed, HOURS_KEPT)).fill(0)].slice(-HOURS_KEPT) : hours;
+}
+
+function arrive({ link: id, hour, from }: LiveClick) {
+  const passed = hour - state.hour;
+  const links = state.links?.map((link) => {
+    const hours = shift(link.hours, passed);
+    return link.id === id ? { ...link, clicks: link.clicks + 1, hours: hours.with(-1, hours[HOURS_KEPT - 1] + 1) } : passed > 0 ? { ...link, hours } : link;
+  });
+  const click = { key: (state.feed[0]?.key ?? 0) + 1, link: id, from };
+  set({ links, hour: Math.max(hour, state.hour), feed: [click, ...state.feed].slice(0, 20) });
+}
+
+/** Runs for each click as it arrives. */
+export function useClicks(onClick: (click: Click) => void) {
+  const handle = useEffectEvent(onClick);
+  useEffect(() => {
+    let seen = state.feed[0]?.key ?? 0;
+    return subscribe(() => {
+      const fresh = state.feed.filter((c) => c.key > seen).reverse();
+      seen = state.feed[0]?.key ?? 0;
+      for (const click of fresh) handle(click);
+    });
+  }, []);
+}
+
+const swap = (id: string, change: Partial<Link>) => set({ links: state.links?.map((l) => (l.id === id ? { ...l, ...change } : l)) });
+
+export async function shorten(url: string) {
+  const link = await call<Link>('POST', '/links', { url });
+  set({ links: [link, ...(state.links ?? [])] });
+  return link;
+}
+
+/** Returns why the name can't be used, or null once it has been changed. */
+export async function rename(link: Link, slug: string): Promise<string | null> {
+  if (slug === link.slug) return null;
+  if (!slug) return 'Type a name';
+  try {
+    await call('PATCH', `/links/${link.id}`, { slug });
+    swap(link.id, { slug });
+    return null;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+/** Shows the change at once, and takes it back if the server says no. */
+async function change(link: Link, body: object, show: () => void, hide: () => void) {
+  show();
+  try {
+    await call('PATCH', `/links/${link.id}`, body);
+  } catch (error) {
+    hide();
+    say({ text: (error as Error).message });
+  }
+}
+
+export function toggle(link: Link) {
+  const on = !link.on;
+  void change(link, { on }, () => swap(link.id, { on }), () => swap(link.id, { on: !on }));
+}
+
+export function remove(link: Link) {
+  const at = state.links?.indexOf(link) ?? 0;
+  const take = () => set({ links: state.links?.filter((l) => l.id !== link.id) });
+  const putBack = () => set({ links: state.links?.toSpliced(at, 0, link) });
+  void change(link, { deleted: true }, take, putBack);
+  say({ text: `Deleted /${link.slug}`, undo: () => void change(link, { deleted: false }, putBack, take) });
+}
+
+let timer = 0;
+export function say(notice: Notice | null) {
+  set({ notice });
+  clearTimeout(timer);
+  if (notice) timer = window.setTimeout(() => set({ notice: null }), 6000);
+}
+
+export function setDemo(demo: boolean) {
+  localStorage.setItem('demo', demo ? 'on' : 'off');
+  set({ demo });
+}
+
+/** Sends made-up visitors to the sample links while the demo switch is on and the tab is in view. */
+export function useDemoTraffic() {
+  const { demo } = useStore();
+  useEffect(() => {
+    if (!demo) return;
+    let next = 0;
+    const visit = () => {
+      const samples = state.links?.filter((l) => l.sample && l.on) ?? [];
+      if (samples.length && !document.hidden) {
+        const pick = samples[Math.floor(samples.length * Math.random() ** 1.6)];
+        void call('POST', `/links/${pick.id}/demo`).catch(() => {});
+      }
+      next = window.setTimeout(visit, 1200 + Math.random() * 2400);
+    };
+    next = window.setTimeout(visit, 1200);
+    return () => clearTimeout(next);
+  }, [demo]);
+}
+
+/** The link a page is showing: the chosen one, or the newest. */
+export function useShownLink() {
+  const { links } = useStore();
+  const [id, show] = useState<string | null>(null);
+  return { link: links?.find((l) => l.id === id) ?? links?.[0], show };
+}
+
+export const shortUrl = (link: Link) => `${location.origin}/${link.slug}`;
+export const plainUrl = (link: Link) => link.url.replace(/^https?:\/\/(www\.)?/, '');
+
+export type Range = '24h' | '7d' | '30d';
+export const RANGES: Range[] = ['24h', '7d', '30d'];
+const SHAPE: Record<Range, [points: number, hoursEach: number]> = { '24h': [24, 1], '7d': [28, 6], '30d': [30, 24] };
+
+/** Clicks per point of the chart, oldest first. */
+export function series(link: Link, range: Range): number[] {
+  const [points, size] = SHAPE[range];
+  const recent = link.hours.slice(-points * size);
+  return Array.from({ length: points }, (_, i) => recent.slice(i * size, (i + 1) * size).reduce((a, b) => a + b, 0));
+}
+
+/** When a point of the chart started, in words. */
+export function pointLabel(index: number, range: Range): string {
+  const [points, size] = SHAPE[range];
+  const at = new Date((state.hour - (points - index) * size + 1) * HOUR);
+  if (range === '30d') return at.toLocaleDateString('en', { month: 'short', day: 'numeric' });
+  const time = at.toLocaleTimeString('en', { hour: 'numeric' });
+  return range === '24h' ? time : `${at.toLocaleDateString('en', { weekday: 'short' })} ${time}`;
+}

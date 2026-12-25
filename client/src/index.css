@@ -1,0 +1,103 @@
+@import 'tailwindcss';
+
+@font-face {
+  font-family: 'Funnel Display';
+  src: url('/fonts/funnel-display.woff2') format('woff2');
+  font-weight: 300 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Funnel Sans';
+  src: url('/fonts/funnel-sans.woff2') format('woff2');
+  font-weight: 300 800;
+  font-display: swap;
+}
+@theme {
+  --color-ground: #19070c;
+  --color-panel: #260d14;
+  --color-raised: #34131c;
+  --color-line: #4a202a;
+  --color-edge: #8a5560;
+  --color-side: #430f20;
+  --color-side-raised: #651c35;
+  --color-ink: #fcefe4;
+  --color-muted: #c9a59c;
+  --color-warn: #ffb59a;
+  --color-accent: #ff7645;
+  --color-accent-hover: #ff8b5f;
+  --color-on-accent: #22070b;
+  --font-display: 'Funnel Display', sans-serif;
+  --font-sans: 'Funnel Sans', sans-serif;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html {
+    background: var(--color-ground);
+    color: var(--color-ink);
+    color-scheme: dark;
+    scrollbar-color: var(--color-edge) transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+  button {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid #ffd08a;
+    outline-offset: 3px;
+  }
+  input {
+    caret-color: var(--color-accent);
+  }
+  h1,
+  h2 {
+    text-wrap: balance;
+  }
+}
+
+@utility press {
+  transition-property: scale, background-color, color, border-color, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+  -webkit-tap-highlight-color: transparent;
+  &:not(:disabled):active {
+    scale: 0.96;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+  }
+}
+
+/* The QR dialog rises in and settles out; the browser runs both ends. */
+.sheet {
+  opacity: 0;
+  transform: translateY(24px) scale(0.98);
+  transition:
+    opacity 200ms ease-out,
+    transform 200ms ease-out,
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+  &[open] {
+    opacity: 1;
+    transform: none;
+    transition-duration: 400ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    @starting-style {
+      opacity: 0;
+      transform: translateY(24px) scale(0.98);
+    }
+  }
+  &::backdrop {
+    background: rgb(0 0 0 / 0.55);
+  }
+}
