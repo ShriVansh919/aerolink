@@ -120,6 +120,7 @@ function Record({ link }: { link: Link }) {
   const [range, setRange] = useState<Range>('24h');
   const [showQr, setShowQr] = useState(false);
   const values = useMemo(() => series(link, range), [link, range]);
+  const total = values.reduce((a, b) => a + b, 0);
   const round = `${pill} grid size-12 place-items-center`;
 
   return (
@@ -149,7 +150,7 @@ function Record({ link }: { link: Link }) {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
           <p className="flex items-baseline gap-3 font-display text-2xl font-medium">
             <span>
-              <Count value={values.reduce((a, b) => a + b, 0)} /> clicks
+              <Count value={total} /> {total === 1 ? 'click' : 'clicks'}
             </span>
             <LatestClick link={link} />
           </p>
@@ -202,12 +203,13 @@ function Chart({ link, range, values }: { link: Link; range: Range; values: numb
   const [hover, setHover] = useState<number | null>(null);
   const last = values.length - 1;
   useClicks((c) => c.link === link.id && strand.current?.pluck(0.985));
+  const total = values.reduce((a, b) => a + b, 0);
 
   return (
     <figure className="mt-6 flex min-h-[280px] flex-1 flex-col">
       <div
         role="img"
-        aria-label={`${values.reduce((a, b) => a + b, 0)} clicks on /${link.slug} over the last ${range}`}
+        aria-label={`${total} ${total === 1 ? 'click' : 'clicks'} on /${link.slug} over the last ${range}`}
         className="relative min-h-0 flex-1"
         onPointerMove={(e) => {
           const box = e.currentTarget.getBoundingClientRect();
