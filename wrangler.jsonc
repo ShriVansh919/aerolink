@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aerolink",
+  "main": "server/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // The start page and its files are served without waking the Worker. Everything else, such as a short link, goes to it.
+  "assets": { "directory": "dist", "binding": "ASSETS", "not_found_handling": "none" },
+  "d1_databases": [{ "binding": "DB", "database_name": "aerolink", "database_id": "a11eebe8-8899-4e7d-a956-da75bf621511", "migrations_dir": "migrations" }],
+  // Each visitor has one Durable Object, which passes clicks to their open pages.
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }],
+  // How often one address may do each thing in a minute.
+  "ratelimits": [
+    { "name": "READS", "namespace_id": "5173", "simple": { "limit": 60, "period": 60 } },
+    { "name": "CREATES", "namespace_id": "5174", "simple": { "limit": 20, "period": 60 } },
+    { "name": "CHANGES", "namespace_id": "5175", "simple": { "limit": 120, "period": 60 } },
+    { "name": "DEMOS", "namespace_id": "5176", "simple": { "limit": 90, "period": 60 } }
+  ],
+  // Clears out deleted and expired links every hour.
+  "triggers": { "crons": ["0 * * * *"] },
+  "observability": { "enabled": true }
+}

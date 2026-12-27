@@ -58,19 +58,21 @@ export async function load() {
   }
 }
 
-let live: EventSource | null = null;
+let live: WebSocket | null = null;
 
-/** Hears about clicks as they happen. The browser reconnects by itself; the list is reloaded to catch up on what was missed. */
-function listen() {
+/** Hears about clicks as they happen. A lost connection is opened again, and the list reloaded to catch up on what was missed. */
+function listen(again = false) {
   if (live) return;
-  live = new EventSource('/api/live');
-  let dropped = false;
-  live.onerror = () => (dropped = true);
-  live.onopen = () => {
-    if (dropped) void load();
-    dropped = false;
+  const socket = (live = new WebSocket('/api/live'));
+  // Quiet connections get closed on the way, so say something now and then.
+  const ping = setInterval(() => socket.readyState === WebSocket.OPEN && socket.send('ping'), 30_000);
+  socket.onopen = () => again && void load();
+  socket.onmessage = ({ data }) => data !== 'pong' && arrive(JSON.parse(data) as LiveClick);
+  socket.onclose = () => {
+    clearInterval(ping);
+    live = null;
+    setTimeout(() => listen(true), 2000);
   };
-  live.onmessage = (event) => arrive(JSON.parse(event.data) as LiveClick);
 }
 
 /** Moves the hourly counts along when the clock has passed into a new hour. */

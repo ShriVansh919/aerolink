@@ -3,27 +3,18 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19"
   },
   "scripts": {
-    "dev": "node --watch-path=server --watch-path=shared server/index.ts",
-    "build": "vite build",
-    "start": "NODE_ENV=production node server/index.ts",
-    "check": "tsc",
-    "test": "vitest run"
-  },
-  "config": {
-    "mongodbMemoryServer": {
-      "version": "7.0.24"
-    }
+    "dev": "mkdir -p dist && wrangler d1 migrations apply aerolink --local && (wrangler dev --port 5174 & vite)",
+    "build": "npm run check && vite build",
+    "check": "tsc && tsc -p server",
+    "test": "vitest run",
+    "deploy": "npm run build && wrangler d1 migrations apply aerolink --remote && wrangler deploy"
   },
   "dependencies": {
-    "cookie-parser": "^1.4.7",
-    "express": "^5.3.0",
-    "express-rate-limit": "^8.7.6",
-    "helmet": "^9.0.0",
+    "hono": "^5.0.6",
     "lucide-react": "^1.96.0",
-    "mongoose": "^9.13.6",
     "motion": "^15.0.3",
     "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
@@ -32,19 +23,17 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/cookie-parser": "^1.4.10",
-    "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@types/supertest": "^7.2.1",
     "@vitejs/plugin-react": "^6.4.0",
-    "mongodb-memory-server": "^12.1.0",
-    "supertest": "^7.3.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
-    "vitest": "^5.1.2"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.177.0"
   }
 }

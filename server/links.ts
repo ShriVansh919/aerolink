@@ -1,92 +1,114 @@
 import { randomInt } from 'node:crypto';
-import mongoose, { type InferSchemaType } from 'mongoose';
-import { DYES, HOUR, HOURS_KEPT, type Link as SharedLink } from '../shared/rules.ts';
+import type { Context } from 'hono';
+import { DYES, HOUR, HOURS_KEPT, type Link } from '../shared/rules.ts';
+import type { App } from './env.ts';
 
-const schema = new mongoose.Schema(
-  {
-    owner: { type: String, required: true, index: true },
-    slug: { type: String, required: true, unique: true },
-    url: { type: String, required: true },
-    on: { type: Boolean, default: true },
-    dye: { type: Number, required: true },
-    sample: { type: Boolean, default: false },
-    clicks: { type: Number, default: 0 },
-    /** Clicks per hour, keyed by the hour since 1970, so counting one is a single atomic $inc. */
-    hours: { type: Map, of: Number, default: {} },
-    lastFrom: String,
-    /** Deleted links wait an hour in case of Undo, then MongoDB removes them. */
-    deletedAt: { type: Date, expires: 3600 },
-    /** Sample links clear themselves away after a while. */
-    expiresAt: { type: Date, expires: 0 },
-  },
-  { timestamps: true },
-);
-
-export const Link = mongoose.model('Link', schema);
-type Stored = Omit<InferSchemaType<typeof schema>, 'hours'> & { _id: unknown; hours: Record<string, number> };
+/** A link as the database keeps it. See migrations/0001_links.sql. */
+type Row = {
+  id: string;
+  owner: string;
+  slug: string;
+  url: string;
+  active: number;
+  dye: number;
+  sample: number;
+  clicks: number;
+  hours: string;
+};
 
 export const thisHour = () => Math.floor(Date.now() / HOUR);
 
-export function toShared(link: Stored): SharedLink {
-  const { slug, url, on, dye, sample, clicks, hours } = link;
+export function toShared({ id, slug, url, active, dye, sample, clicks, hours }: Row): Link {
+  const counts: Record<string, number> = JSON.parse(hours);
   const first = thisHour() - HOURS_KEPT + 1;
   return {
-    id: String(link._id),
+    id,
     slug,
     url,
-    on,
+    on: active === 1,
     dye,
-    sample,
+    sample: sample === 1,
     clicks,
-    hours: Array.from({ length: HOURS_KEPT }, (_, i) => hours[first + i] ?? 0),
+    hours: Array.from({ length: HOURS_KEPT }, (_, i) => counts[first + i] ?? 0),
   };
 }
 
-export const linksOf = (owner: string) =>
-  Link.find({ owner, deletedAt: null }).sort({ createdAt: -1, _id: -1 }).lean<Stored[]>();
-
-const isTaken = (error: unknown) => (error as { code?: number }).code === 11000;
-
-/** Saves a link under the first name that is free. */
-async function save(link: Partial<InferSchemaType<typeof schema>>, names: (attempt: number) => string) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const made = await new Link({ ...link, slug: names(attempt) }).save();
-      return made.toObject<Stored>({ flattenMaps: true });
-    } catch (error) {
-      if (!isTaken(error) || attempt > 20) throw error;
-    }
-  }
+export async function linksOf(db: D1Database, owner: string) {
+  const found = await db
+    .prepare('SELECT * FROM links WHERE owner = ? AND deleted_at IS NULL ORDER BY created_at DESC, rowid DESC')
+    .bind(owner)
+    .all<Row>();
+  return found.results;
 }
 
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const randomSlug = () => Array.from({ length: 5 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
 
-export async function createLink(owner: string, url: string) {
-  const dye = (await Link.countDocuments({ owner })) % DYES;
-  return save({ owner, url, dye }, randomSlug);
+/** Saves a link under a random name, trying again if that name is in use. */
+export async function createLink(db: D1Database, owner: string, url: string) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const made = await db
+      .prepare(
+        `INSERT INTO links (id, owner, slug, url, created_at, dye)
+         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT count(*) FROM links WHERE owner = ?2) % ?6)
+         ON CONFLICT (slug) DO NOTHING RETURNING *`,
+      )
+      .bind(crypto.randomUUID(), owner, randomSlug(), url, Date.now(), DYES)
+      .first<Row>();
+    if (made) return made;
+  }
+  throw new Error('No free name found');
 }
 
 export type Change = { slug?: string; on?: boolean; deleted?: boolean };
 
 /** Returns the changed link, null when it is not theirs, or 'taken' when the name is in use. */
-export async function changeLink(owner: string, _id: string, { deleted, ...fields }: Change) {
-  const change = deleted === undefined ? { $set: fields } : deleted ? { $set: { deletedAt: new Date() } } : { $unset: { deletedAt: 1 } };
+export async function changeLink(db: D1Database, owner: string, id: string, { slug, on, deleted }: Change) {
+  const flag = (value?: boolean) => (value === undefined ? null : Number(value));
   try {
-    return await Link.findOneAndUpdate({ _id, owner }, change, { returnDocument: 'after' }).lean<Stored>();
+    return await db
+      .prepare(
+        `UPDATE links SET
+           slug = coalesce(?3, slug),
+           active = coalesce(?4, active),
+           deleted_at = CASE ?5 WHEN 1 THEN ?6 WHEN 0 THEN NULL ELSE deleted_at END
+         WHERE id = ?1 AND owner = ?2 RETURNING *`,
+      )
+      .bind(id, owner, slug ?? null, flag(on), flag(deleted), Date.now())
+      .first<Row>();
   } catch (error) {
-    if (isTaken(error)) return 'taken';
+    if (String(error).includes('UNIQUE constraint failed')) return 'taken';
     throw error;
   }
 }
 
-/** Counts one click on a live link. The change itself is what tells open pages about it (see live.ts). */
-export const countClick = (which: { slug: string } | { _id: string; owner: string; sample: true }, from: string) =>
-  Link.findOneAndUpdate(
-    { ...which, on: true, deletedAt: null },
-    { $inc: { clicks: 1, [`hours.${thisHour()}`]: 1 }, $set: { lastFrom: from, updatedAt: new Date() } },
-    { returnDocument: 'after' },
-  ).lean<Stored>();
+/** Where a live link goes, without counting a visit. */
+export const findOpen = (db: D1Database, slug: string) =>
+  db.prepare('SELECT url FROM links WHERE slug = ? AND active = 1 AND deleted_at IS NULL').bind(slug).first<string>('url');
+
+/**
+ * Counts one click on a live link, tells its owner's open pages, and returns where the link goes.
+ * Demo clicks name the link by id and owner, and only land on samples.
+ */
+export async function countClick(c: Context<App>, which: { slug: string } | { id: string; owner: string }, from: string) {
+  const hour = thisHour();
+  const [where, values] = 'slug' in which ? ['slug = ?2', [which.slug]] : ['id = ?2 AND owner = ?3 AND sample = 1', [which.id, which.owner]];
+  const link = await c.env.DB.prepare(
+    `UPDATE links SET clicks = clicks + 1, hours = json_set(hours, ?1, coalesce(hours ->> ?1, 0) + 1)
+     WHERE ${where} AND active = 1 AND deleted_at IS NULL RETURNING id, owner, url`,
+  )
+    .bind(`$."${hour}"`, ...values)
+    .first<Pick<Row, 'id' | 'owner' | 'url'>>();
+  if (!link) return null;
+  c.executionCtx.waitUntil(c.env.LIVE.getByName(link.owner).tell({ link: link.id, hour, from }));
+  return link.url;
+}
+
+/** Removes links deleted over an hour ago, and samples past their time. */
+export async function clearOld(db: D1Database) {
+  const now = Date.now();
+  await db.prepare('DELETE FROM links WHERE deleted_at < ? OR expires_at < ?').bind(now - HOUR, now).run();
+}
 
 const SAMPLES: [name: string, url: string, busy: number, peak: number][] = [
   ['loom', 'https://en.wikipedia.org/wiki/Loom#Types_of_looms', 9, 19],
@@ -96,23 +118,38 @@ const SAMPLES: [name: string, url: string, busy: number, peak: number][] = [
   ['moss', 'https://en.wikipedia.org/wiki/Moss#Cultivation', 2, 12],
 ];
 
-/** Gives a new visitor five links with a month of made-up clicks, so there is something to look at. */
-export function plantSamples(owner: string) {
+/** A month of made-up clicks, busiest around one hour of the day. */
+function madeUpClicks(busy: number, peak: number) {
+  const hours: Record<string, number> = {};
+  let clicks = 0;
+  for (let hour = thisHour() - HOURS_KEPT + 1; hour <= thisHour(); hour++) {
+    const apart = Math.abs((hour % 24) - peak);
+    const count = Math.round(busy * Math.exp(-(Math.min(apart, 24 - apart) ** 2) / 26) * (0.55 + Math.random() * 0.7));
+    if (count) hours[hour] = count;
+    clicks += count;
+  }
+  return { hours: JSON.stringify(hours), clicks };
+}
+
+/** Gives a new visitor five links to look at. The names that turn out to be in use are tried again with a number. */
+export async function plantSamples(db: D1Database, owner: string) {
   const now = Date.now();
-  return Promise.all(
-    SAMPLES.map(([name, url, busy, peak], dye) => {
-      const hours = new Map<string, number>();
-      let clicks = 0;
-      for (let hour = thisHour() - HOURS_KEPT + 1; hour <= thisHour(); hour++) {
-        const apart = Math.abs((hour % 24) - peak);
-        const count = Math.round(busy * Math.exp(-(Math.min(apart, 24 - apart) ** 2) / 26) * (0.55 + Math.random() * 0.7));
-        if (count) hours.set(String(hour), count);
-        clicks += count;
-      }
-      return save(
-        { owner, url, dye, hours, clicks, sample: true, createdAt: new Date(now - dye * 1000), expiresAt: new Date(now + 60 * 24 * HOUR) },
-        (attempt) => (attempt ? `${name}${randomInt(10, 10 ** Math.min(attempt + 1, 5))}` : name),
-      );
-    }),
+  const planted: Row[] = [];
+  const insert = db.prepare(
+    `INSERT INTO links (id, owner, slug, url, dye, hours, clicks, sample, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (slug) DO NOTHING RETURNING *`,
   );
+  let waiting = SAMPLES.map(([name, url, busy, peak], dye) => ({ name, url, dye, ...madeUpClicks(busy, peak) }));
+  for (let attempt = 0; waiting.length; attempt++) {
+    if (attempt > 20) throw new Error('No free names found');
+    const slug = (name: string) => (attempt ? `${name}${randomInt(10, 10 ** Math.min(attempt + 1, 5))}` : name);
+    const tried = await db.batch<Row>(
+      waiting.map(({ name, url, dye, hours, clicks }) =>
+        insert.bind(crypto.randomUUID(), owner, slug(name), url, dye, hours, clicks, now - dye * 1000, now + 60 * 24 * HOUR),
+      ),
+    );
+    planted.push(...tried.flatMap(({ results }) => results));
+    waiting = waiting.filter((_, i) => !tried[i].results.length);
+  }
+  return planted.sort((a, b) => a.dye - b.dye);
 }

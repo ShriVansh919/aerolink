@@ -1,39 +1,34 @@
-import { EventEmitter } from 'node:events';
-import type { Response } from 'express';
+import { DurableObject } from 'cloudflare:workers';
 import type { LiveClick } from '../shared/rules.ts';
-import { Link, thisHour } from './links.ts';
-
-/** Emits each click under its owner's name. */
-const clicks = new EventEmitter().setMaxListeners(0);
+import type { Env } from './env.ts';
 
 /**
- * Listens to the database itself, so a click reaches the right page
- * even when another copy of the server handled it.
+ * One per visitor. It holds the connections of their open pages, so a click
+ * reaches the right page no matter where in the world it was counted.
+ * Between clicks it sleeps, and the connections stay open.
  */
-export function watchClicks() {
-  const stream = Link.watch([{ $match: { operationType: 'update', 'updateDescription.updatedFields.clicks': { $exists: true } } }], {
-    fullDocument: 'updateLookup',
-  });
-  stream.on('change', ({ fullDocument: link }) => {
-    if (link) clicks.emit(link.owner, { link: String(link._id), hour: thisHour(), from: link.lastFrom } satisfies LiveClick);
-  });
-  stream.on('error', (error) => {
-    console.error('Lost the live click stream, starting it again.', error.message);
-    void stream.close();
-    setTimeout(watchClicks, 1000).unref();
-  });
-  return stream;
-}
+export class Live extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
 
-/** Keeps a page's connection open and sends it every click on its owner's links. */
-export function follow(owner: string, res: Response) {
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
-  res.write('retry: 2000\n\n');
-  const send = (click: LiveClick) => res.write(`data: ${JSON.stringify(click)}\n\n`);
-  const heartbeat = setInterval(() => res.write(':\n\n'), 25_000);
-  clicks.on(owner, send);
-  res.on('close', () => {
-    clearInterval(heartbeat);
-    clicks.off(owner, send);
-  });
+  /** A page opens its connection. */
+  fetch() {
+    const { 0: theirs, 1: ours } = new WebSocketPair();
+    this.ctx.acceptWebSocket(ours);
+    return new Response(null, { status: 101, webSocket: theirs });
+  }
+
+  /** Sends a click to every open page. */
+  tell(click: LiveClick) {
+    const text = JSON.stringify(click);
+    for (const page of this.ctx.getWebSockets()) {
+      try {
+        page.send(text);
+      } catch {
+        // That page has just closed.
+      }
+    }
+  }
 }

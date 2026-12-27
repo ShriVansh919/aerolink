@@ -3,7 +3,7 @@
 export const HOUR = 3_600_000;
 export const HOURS_KEPT = 30 * 24;
 export const DYES = 5;
-export const RESERVED = ['api', 'dashboard', 'assets', 'fonts'];
+export const RESERVED = ['api', 'dashboard', 'assets', 'fonts', 'index'];
 
 export type Link = {
   id: string;
