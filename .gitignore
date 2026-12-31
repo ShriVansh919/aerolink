@@ -3,6 +3,4 @@ dist
 .data
 .wrangler
 .dev.vars*
-.env
-.env.deploy.local
-.env.server
+.env*
