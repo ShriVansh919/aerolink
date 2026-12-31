@@ -4,7 +4,7 @@ A link shortener you can feel. Paste a long link, get a short one, and watch eve
 
 **[Open AeroLink](https://aerolink.shrivansh.workers.dev/gh-aerolink)**
 
-Look around with five sample links, or sign in with Google to make your own: 10 at a time, each live for 30 days.
+Without signing in it is a trial: five sample links with made-up visitors, to see how it works. Sign in with Google to make your own, 10 at a time and each live for 30 days, and see where every visitor came from.
 
 ## Run it
 
@@ -23,7 +23,7 @@ Then run `npm install` and `npm run dev`, and open http://localhost:5173. The da
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Runs everything, with instant updates |
-| `npm test` | Tests the server |
+| `npm test` | Runs the tests |
 | `npm run build` | Checks the types and builds the pages |
 | `./deploy.sh` | Builds and tests on the server, then starts the new version |
 
@@ -37,7 +37,9 @@ Then run `npm install` and `npm run dev`, and open http://localhost:5173. The da
 - **The front door keeps links working.** The app runs in Docker on one AWS server. The Worker in front holds the public address, adds the rough location of each visit, and signs every request with a key so nobody can go around it. If the server is down, it still opens the owner's links from its own copy. See `front/index.ts`.
 - **Sign-in is Google's code flow with PKCE.** Sessions are random keys, and only their hashes are stored. See `server/who.ts`.
 - **Visits are honest.** Previews, scanners and search engines are counted apart, and the owner's own clicks are left out. Pages that load the small `t.js` also report how long they were in view. See `server/visits.ts`.
-- **Privacy.** Visit details are kept only for the owner's own links, IP addresses are erased after 90 days, and [the privacy page](https://aerolink.shrivansh.workers.dev/privacy) says so.
+- **People see three things about a visit to their link:** where from, the IP address, and how long it lasted. Only that and the time of the visit are stored for them, in a table of its own, for the last 100 visits to each link. The trial runs through the same code, with made-up visitors. See `server/openings.ts`.
+- **The owner's dashboard is one list, cut many ways.** The server sends every visit once, and the page works out the numbers, the map, the grids and each person's record from that same list, so they always agree. Picking a country, a place or an hour narrows all of it. See `client/src/admin`.
+- **Privacy.** Everything about a visit goes when its link ends. The owner's links don't end, so there IP addresses are erased after 90 days. [The privacy page](https://aerolink.shrivansh.workers.dev/privacy) says what is noted and who sees it.
 
 ## Put it online
 

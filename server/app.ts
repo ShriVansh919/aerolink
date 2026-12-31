@@ -6,13 +6,13 @@ import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
-import { GUEST_LINKS, isSlug, readUrl, type LinkList, type LiveClick } from '../shared/rules.ts';
+import { GUEST_LINKS, isSlug, readUrl, type Health, type LinkList, type News, type Opening } from '../shared/rules.ts';
 import type { App, Config } from './config.ts';
 import { ADMIN, changeLink, countClick, createLink, findOpen, linksOf, plantSamples, thisHour, toShared, type Row } from './links.ts';
-import { block, countryName, guests, isPerson, noteStay, noteVisit, placeOf, readAgent, report } from './visits.ts';
+import { keep, madeUp, openingOf, openingsOf, timeOpening } from './openings.ts';
+import { accounts, block, describe, everything, judge, noteStay, noteVisit, placeOf, setTheirs } from './visits.ts';
 import { asking, signIn, welcome } from './who.ts';
 
-const PLACES = ['Lisbon', 'Osaka', 'Nairobi', 'Montreal', 'Pune', 'Oslo', 'Lima', 'Seoul', 'Naples', 'Accra'];
 const DIST = new URL('../dist/', import.meta.url).pathname;
 
 const newBody = z.object({ url: z.string() });
@@ -21,8 +21,20 @@ const changeBody = z.strictObject({
   on: z.boolean().optional(),
   deleted: z.boolean().optional(),
   place: z.string().trim().max(24).optional(),
+  timed: z.boolean().optional(),
 });
-const stayBody = z.object({ v: z.string().length(12), stayed: z.number().min(0), acts: z.number().int().min(0) });
+const stayBody = z.object({
+  v: z.string().length(12),
+  stayed: z.number().min(0),
+  acts: z.number().int().min(0),
+  depth: z.number().int().min(0).max(100).optional(),
+  pages: z.array(z.string().regex(/^\/[a-z-]{0,24}(#[a-z-]{1,24})?$/i)).max(12).optional(),
+  screen: z.string().regex(/^\d{2,5}x\d{2,5}$/).optional(),
+  here: z.boolean().optional(),
+});
+const personBody = z.strictObject({ name: z.string().trim().max(40).optional(), counted: z.boolean().optional() });
+const accountBody = z.strictObject({ blocked: z.boolean() });
+const theirsBody = z.strictObject({ on: z.boolean() });
 
 /** Counts what each address does in a minute. */
 function limits() {
@@ -40,12 +52,12 @@ function limits() {
     };
 }
 
-export type Setup = { db: DatabaseSync; config: Config; tell: (owner: string, click: LiveClick) => void; askGoogle?: typeof fetch };
+export type Setup = { db: DatabaseSync; config: Config; tell: (owner: string, news: News) => void; health: () => Health; askGoogle?: typeof fetch };
 
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const fromFront = (config: Config, key?: string | string[]) => typeof key === 'string' && same(key, config.frontKey);
 
-export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
+export function createApp({ db, config, tell, health, askGoogle = fetch }: Setup) {
   const app = new Hono<App>();
   const limit = limits();
 
@@ -74,10 +86,14 @@ export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
     return c.json(Object.fromEntries(linksOf(db, ADMIN).filter((l) => l.active).map((l) => [l.slug, l.url])));
   });
 
-  /** t.js on the admin's own sites reports here, from another address, as plain text so no preflight is needed. */
-  app.post('/api/stay', limit('stay', 120), bodyLimit({ maxSize: 500 }), async (c) => {
+  /** t.js reports here from the pages that run it, as plain text so no preflight is needed. */
+  app.post('/api/stay', limit('stay', 120), bodyLimit({ maxSize: 2000 }), async (c) => {
     const body = stayBody.safeParse(await c.req.json().catch(() => null));
-    if (body.success) noteStay(db, body.data.v, Math.round(body.data.stayed), body.data.acts);
+    if (!body.success) return c.body(null, 204);
+    const visit = noteStay(db, body.data);
+    if (visit) tell(ADMIN, { visit });
+    const theirs = visit ? null : timeOpening(db, body.data);
+    if (theirs) tell(theirs.owner, { opening: theirs.opening });
     return c.body(null, 204);
   });
 
@@ -95,23 +111,24 @@ export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
     const owner = who?.owner ?? welcome(c, config);
     let links = linksOf(db, owner);
     if (!who?.me && !links.length) links = plantSamples(db, owner);
-    return c.json({ hour: thisHour(), links: links.map(toShared), me: who?.me ?? null, canSignIn: !!config.google.id } satisfies LinkList);
+    return c.json({ hour: thisHour(), links: links.map(toShared), openings: openingsOf(db, owner), me: who?.me ?? null, canSignIn: !!config.google.id } satisfies LinkList);
   });
 
   app.use('/api/admin/*', async (c, next) => (asking(c, db, config)?.me?.admin ? next() : c.body(null, 404)));
-  app.get('/api/admin/report', (c) => {
-    const days = Number(c.req.query('days'));
-    const zone = c.req.query('zone') ?? 'UTC';
-    if (![1, 7, 30, 90].includes(days) || !isZone(zone)) return c.json({ problem: 'Pick another range' }, 400);
-    return c.json(report(db, days, c.req.query('link') || null, zone));
-  });
-  app.get('/api/admin/guests', (c) => c.json(guests(db, config)));
-  app.post('/api/admin/guests/:id', async (c) => {
-    const body = z.strictObject({ blocked: z.boolean() }).safeParse(await c.req.json().catch(() => null));
-    if (!body.success) return c.json({ problem: 'That didn’t work' }, 400);
-    block(db, c.req.param('id'), body.data.blocked);
-    return c.body(null, 204);
-  });
+  app.get('/api/admin/visits', (c) => c.json(everything(db)));
+  app.get('/api/admin/accounts', (c) => c.json(accounts(db, config)));
+  app.get('/api/admin/server', (c) => c.json(health()));
+  /** What the admin may change: a person's name, whether someone counts or may use AeroLink, and other people's links. */
+  const adminChange = <T>(path: string, shape: z.ZodType<T>, save: (id: string, change: T) => unknown) =>
+    app.patch(`/api/admin/${path}/:id`, async (c) => {
+      const body = shape.safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ problem: 'That didn’t work' }, 400);
+      save(c.req.param('id'), body.data);
+      return c.body(null, 204);
+    });
+  adminChange('people', personBody, (id, change) => describe(db, id, change));
+  adminChange('accounts', accountBody, (id, { blocked }) => block(db, id, blocked));
+  adminChange('links', theirsBody, (id, { on }) => setTheirs(db, id, on));
 
   app.use('/api/links/*', async (c, next) => {
     const who = asking(c, db, config);
@@ -146,21 +163,45 @@ export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
   /** A made-up visitor, for sample links only. */
   app.post('/api/links/:id/demo', limit('demo', 90), (c) => {
     const link = countClick(db, { id: c.req.param('id'), owner: c.get('owner') });
-    if (link) tell(link.owner, { link: link.id, hour: thisHour(), from: PLACES[Math.floor(Math.random() * PLACES.length)] });
+    if (link) arrived(link, madeUp(link.id));
     return c.body(null, 204);
   });
   app.all('/api/*', (c) => c.body(null, 404));
 
-  /** Where the visit came from, in a word or two, for the page that is watching. */
-  function cameFrom(c: Context<App>) {
-    const { city, country } = placeOf(c);
-    return city ?? countryName(country) ?? (readAgent(c.req.header('user-agent') ?? '').device === 'Phone' ? 'A phone' : 'A computer');
+  /** Tells a link's owner about a click: where from, in a word or two, for the page that is watching. */
+  const click = (link: Row, from?: string | null) => tell(link.owner, { link: link.id, hour: thisHour(), from: from ?? 'Someone' });
+  /** Keeps a visit to a link that is not the admin's, and tells its owner. */
+  function arrived(link: Row, opening: Opening) {
+    keep(db, [opening]);
+    click(link, opening.town?.split(',')[0]);
+    tell(link.owner, { opening });
   }
 
-  /** The admin's own sites get the visit's id, so t.js can say how long it lasted. */
-  function onward(link: Row, visit: string | null) {
+  /** Counts and notes a visit. Returns its id, unless it was a robot or the admin trying their own link. */
+  function visited(c: Context<App>, link: Row) {
+    const robot = judge(c);
+    const asker = asking(c, db, config);
+    if (link.owner !== ADMIN) {
+      if (robot === 1) return;
+      const opening = openingOf(c, link, asker?.owner);
+      countClick(db, link);
+      arrived(link, opening);
+      return opening.id;
+    }
+    if (asker?.me?.admin || c.req.method !== 'GET') return;
+    const visit = noteVisit(c, db, config, link, robot);
+    if (robot !== 1) {
+      countClick(db, link);
+      click(link, visit.city ?? visit.country);
+    }
+    tell(ADMIN, { visit });
+    return robot === 1 ? undefined : visit.id;
+  }
+
+  /** Pages that run t.js get the visit's id, so it can say how long the visit lasted. */
+  function onward(link: Row, visit?: string) {
     const url = new URL(link.url);
-    if (visit && config.ownSites.includes(url.hostname)) url.searchParams.set('av', visit);
+    if (visit && (link.timed || config.ownSites.includes(url.hostname))) url.searchParams.set('av', visit);
     return url.href;
   }
 
@@ -172,18 +213,10 @@ export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
     if (!isSlug(slug)) return next();
     const link = findOpen(db, slug);
     if (!link) return c.html(page, 404);
-    const person = isPerson(c);
-    // The admin trying their own links is not a visit.
-    const mine = link.owner === ADMIN && asking(c, db, config)?.me?.admin === true;
-    let visit: string | null = null;
-    if (person && !mine) {
-      countClick(db, { slug });
-      tell(link.owner, { link: link.id, hour: thisHour(), from: cameFrom(c) });
-    }
-    if (link.owner === ADMIN && !mine && c.req.method === 'GET') visit = noteVisit(c, db, config, link, !person);
+    const visit = visited(c, link);
     c.header('Cache-Control', 'no-store');
     c.header('Referrer-Policy', 'no-referrer-when-downgrade');
-    return c.redirect(onward(link, person ? visit : null), 302);
+    return c.redirect(onward(link, visit), 302);
   });
 
   app.use('*', async (c, next) => {
@@ -199,13 +232,4 @@ export function createApp({ db, config, tell, askGoogle = fetch }: Setup) {
     return c.json({ problem: 'Something went wrong. Try again' }, 500);
   });
   return app;
-}
-
-function isZone(zone: string) {
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: zone });
-    return true;
-  } catch {
-    return false;
-  }
 }

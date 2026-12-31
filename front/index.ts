@@ -14,7 +14,16 @@ export default {
     const headers = new Headers(request.headers);
     for (const name of OURS) headers.delete(name);
     const cf = request.cf;
-    const place = { ip: request.headers.get('cf-connecting-ip') ?? 'unknown', country: cf?.country, region: cf?.region, city: cf?.city, network: cf?.asOrganization };
+    const place = {
+      ip: request.headers.get('cf-connecting-ip') ?? 'unknown',
+      country: cf?.country,
+      region: cf?.region,
+      city: cf?.city,
+      network: cf?.asOrganization,
+      lat: cf?.latitude,
+      lon: cf?.longitude,
+      zone: cf?.timezone,
+    };
     headers.set('x-front-key', env.FRONT_KEY);
     headers.set('x-place', encodeURIComponent(JSON.stringify(place)));
 
@@ -26,6 +35,8 @@ export default {
         headers,
         body,
         redirect: 'manual',
+        // Only files that get a new name with every change may be kept on the way.
+        cache: /^\/(assets|fonts)\//.test(pathname) ? undefined : 'no-store',
         signal: live ? undefined : AbortSignal.timeout(8000),
       });
       if (![502, 503, 504, 521, 522, 523, 525, 526, 530].includes(answer.status)) return answer;

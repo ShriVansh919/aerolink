@@ -103,7 +103,7 @@ export function signIn(db: DatabaseSync, config: Config, askGoogle: typeof fetch
     const key = newKey();
     db.prepare('INSERT INTO sessions (id, user, expires_at) VALUES (?, ?, ?)').run(hash(key), user.id, now + 30 * DAY * 1000);
     setCookie(c, 'session', key, cookie(config, 30 * DAY));
-    return c.redirect(email === config.adminEmail ? '/visitors' : '/dashboard');
+    return c.redirect('/dashboard');
   });
 
   app.post('/out', (c) => {

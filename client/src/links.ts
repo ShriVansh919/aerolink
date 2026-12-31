@@ -1,13 +1,17 @@
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
-import { HOUR, HOURS_KEPT, type Link, type LinkList, type LiveClick, type Me } from '@shared/rules';
+import { HOUR, HOURS_KEPT, type Link, type LinkList, type LiveClick, type Me, type News, type Opening, type Visit } from '@shared/rules';
 
 export type { Link };
 export type Click = { key: number; link: string; from: string };
+/** A visit, and when it was heard about if that was just now. */
+export type Opened = Opening & { heard?: number };
 type Notice = { text: string; undo?: () => void };
 
 type State = {
   /** Null until the server has answered. */
   links: Link[] | null;
+  /** Visits to these links, newest first. */
+  openings: Opened[];
   /** Who is signed in, if anyone. */
   me: Me | null;
   canSignIn: boolean;
@@ -19,7 +23,7 @@ type State = {
   notice: Notice | null;
 };
 
-let state: State = { links: null, me: null, canSignIn: false, failed: false, hour: 0, feed: [], demo: localStorage.getItem('demo') !== 'off', notice: null };
+let state: State = { links: null, openings: [], me: null, canSignIn: false, failed: false, hour: 0, feed: [], demo: localStorage.getItem('demo') !== 'off', notice: null };
 const listeners = new Set<() => void>();
 
 function set(change: Partial<State>) {
@@ -53,12 +57,21 @@ export async function call<T>(method: string, path: string, body?: object): Prom
 
 export async function load() {
   try {
-    const { hour, links, me, canSignIn } = await call<LinkList>('GET', '/links');
-    set({ hour, links, me, canSignIn, failed: false });
+    const { hour, links, openings, me, canSignIn } = await call<LinkList>('GET', '/links');
+    set({ hour, links, openings, me, canSignIn, failed: false });
+    localStorage.setItem('admin', String(!!me?.admin));
     listen();
   } catch {
     set({ failed: true });
   }
+}
+
+/** The admin's pages listen here: for visits as they happen, and for when to ask for all of them again. */
+type Ear = { visit: (visit: Visit) => void; again: () => void };
+const ears = new Set<Ear>();
+export function hear(ear: Ear) {
+  ears.add(ear);
+  return () => void ears.delete(ear);
 }
 
 let live: WebSocket | null = null;
@@ -69,8 +82,18 @@ function listen(again = false) {
   const socket = (live = new WebSocket('/api/live'));
   // Quiet connections get closed on the way, so say something now and then.
   const ping = setInterval(() => socket.readyState === WebSocket.OPEN && socket.send('ping'), 30_000);
-  socket.onopen = () => again && void load();
-  socket.onmessage = ({ data }) => data !== 'pong' && arrive(JSON.parse(data) as LiveClick);
+  socket.onopen = () => {
+    if (!again) return;
+    void load();
+    for (const ear of ears) ear.again();
+  };
+  socket.onmessage = ({ data }) => {
+    if (data === 'pong') return;
+    const news = JSON.parse(data) as News;
+    if ('visit' in news) for (const ear of ears) ear.visit(news.visit);
+    else if ('opening' in news) opened(news.opening);
+    else arrive(news);
+  };
   socket.onclose = () => {
     clearInterval(ping);
     live = null;
@@ -91,6 +114,12 @@ function arrive({ link: id, hour, from }: LiveClick) {
   });
   const click = { key: (state.feed[0]?.key ?? 0) + 1, link: id, from };
   set({ links, hour: Math.max(hour, state.hour), feed: [click, ...state.feed].slice(0, 20) });
+}
+
+/** Adds a visit to the list, or brings the one that is there up to date. */
+function opened(opening: Opening) {
+  const known = state.openings.some((o) => o.id === opening.id);
+  set({ openings: known ? state.openings.map((o) => (o.id === opening.id ? { ...o, ...opening } : o)) : [{ ...opening, heard: Date.now() }, ...state.openings].slice(0, 1000) });
 }
 
 /** Runs for each click as it arrives. */
@@ -172,6 +201,11 @@ export function toggle(link: Link) {
   void change(link, { on }, () => swap(link.id, { on }), () => swap(link.id, { on: !on }));
 }
 
+export function time(link: Link) {
+  const timed = !link.timed;
+  void change(link, { timed }, () => swap(link.id, { timed }), () => swap(link.id, { timed: !timed }));
+}
+
 export function putPlace(link: Link, place: string) {
   const before = link.place;
   if (place !== (before ?? '')) void change(link, { place }, () => swap(link.id, { place }), () => swap(link.id, { place: before }));
@@ -237,10 +271,14 @@ export function series(link: Link, range: Range): number[] {
   return Array.from({ length: points }, (_, i) => recent.slice(i * size, (i + 1) * size).reduce((a, b) => a + b, 0));
 }
 
-/** When a point of the chart started, in words. */
-export function pointLabel(index: number, range: Range): string {
+/** When a point of the chart started. */
+export function startOf(index: number, range: Range) {
   const [points, size] = SHAPE[range];
-  const at = new Date((state.hour - (points - index) * size + 1) * HOUR);
+  return (state.hour - (points - index) * size + 1) * HOUR;
+}
+
+export function pointLabel(index: number, range: Range): string {
+  const at = new Date(startOf(index, range));
   if (range === '30d') return at.toLocaleDateString('en', { month: 'short', day: 'numeric' });
   const time = at.toLocaleTimeString('en', { hour: 'numeric' });
   return range === '24h' ? time : `${at.toLocaleDateString('en', { weekday: 'short' })} ${time}`;

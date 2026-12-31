@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Context } from 'hono';
-import { HOUR, type Guest, type LinkTally, type Report, type Tally, type Visit } from '../shared/rules.ts';
+import { HOUR, type Account, type AccountLink, type Person, type Robot, type Seen, type Visit } from '../shared/rules.ts';
 import type { App, Config } from './config.ts';
 import type { Row } from './links.ts';
 
@@ -9,8 +9,11 @@ import type { Row } from './links.ts';
 const ROBOT =
   /bot\b|bot[/_-]|crawl|spider|preview|facebookexternalhit|whatsapp|slack|discord|embed|linkedinbot|curl|wget|python|okhttp|go-http|java\/|headless|lighthouse|scan|monitor|fetch|axios|node|google-read-aloud|googleimageproxy/i;
 
+/** Companies whose computers open links to check them. People work there too, so a visit from one is only probably a robot. */
+const CHECKERS = /amazon|google(?! fiber)|microsoft|twitter|x corp|facebook|meta platforms|linkedin|digitalocean|ovh|hetzner|linode|vultr|oracle|alibaba|tencent|hosting|data ?cent(er|re)/i;
+
 /** The front door says where a visit came from. Its key has been checked by then, so this can be trusted. */
-export type Place = { ip: string; country?: string; region?: string; city?: string; network?: string };
+export type Place = { ip: string; country?: string; region?: string; city?: string; network?: string; lat?: string; lon?: string; zone?: string };
 export function placeOf(c: Context<App>): Place {
   try {
     return JSON.parse(decodeURIComponent(c.req.header('x-place') ?? '')) as Place;
@@ -19,8 +22,15 @@ export function placeOf(c: Context<App>): Place {
   }
 }
 
-export const isPerson = (c: Context) =>
-  c.req.method === 'GET' && !ROBOT.test(c.req.header('user-agent') ?? 'bot') && !/prefetch/.test(c.req.header('sec-purpose') ?? c.req.header('purpose') ?? '');
+/** Tells people and robots apart. One that is probably a robot turns into a person when it does something: see noteStay. */
+export function judge(c: Context<App>): Robot {
+  const agent = c.req.header('user-agent') ?? '';
+  const early = /prefetch/.test(c.req.header('sec-purpose') ?? c.req.header('purpose') ?? '');
+  if (c.req.method !== 'GET' || early || ROBOT.test(agent) || readAgent(agent).browser === 'Unknown') return 1;
+  // Browsers say they are opening a page. Programs that borrow a browser's name often forget to.
+  if (c.req.header('sec-fetch-mode') !== 'navigate') return 2;
+  return CHECKERS.test(placeOf(c).network ?? '') ? 2 : 0;
+}
 
 const first = (agent: string, names: [RegExp, string][]) => names.find(([test]) => test.test(agent))?.[1] ?? 'Unknown';
 export function readAgent(agent: string) {
@@ -58,88 +68,80 @@ function hostOf(address?: string) {
   }
 }
 
-/** Notes a visit to one of the admin's links and returns its id. */
-export function noteVisit(c: Context<App>, db: DatabaseSync, config: Config, link: Row, robot: boolean) {
-  const { ip, country, region, city, network } = placeOf(c);
+/** Someone at the same address with the same browser is the same person. Version numbers and the changing half of an IPv6 address are left out. */
+function personOf(config: Config, ip: string, agent: string) {
+  const home = ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
+  return createHmac('sha256', config.secret).update(`${home}\n${agent.replace(/[\d._]+/g, '')}`).digest('base64url').slice(0, 16);
+}
+
+type VisitRow = Omit<Visit, 'pages'> & { pages: string | null };
+const toVisit = (row: VisitRow): Visit => ({ ...row, pages: row.pages && JSON.parse(row.pages) });
+const number = (text?: string) => (text && Number.isFinite(Number(text)) ? Number(text) : null);
+
+/** Notes a visit to one of the admin's links. */
+export function noteVisit(c: Context<App>, db: DatabaseSync, config: Config, link: Row, robot: Robot) {
+  const { ip, country, region, city, network, lat, lon, zone } = placeOf(c);
   const agent = c.req.header('user-agent') ?? '';
   const { device, browser, system } = readAgent(agent);
-  const id = randomBytes(9).toString('base64url');
-  const person = createHmac('sha256', config.secret).update(`${ip}\n${agent}`).digest('base64url').slice(0, 16);
-  db.prepare(
-    `INSERT INTO visits (id, link, at, person, ip, country, region, city, network, device, browser, system, came_from, robot)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, link.id, Date.now(), person, ip, countryName(country), region ?? null, city ?? null, network ?? null, device, browser, system, hostOf(c.req.header('referer')), Number(robot));
-  return id;
-}
-
-/** t.js saying how a visit is going. It only ever goes up, and only for a day. */
-export function noteStay(db: DatabaseSync, id: string, stayed: number, acts: number) {
-  db.prepare(
-    'UPDATE visits SET stayed = max(coalesce(stayed, 0), ?), acts = max(coalesce(acts, 0), ?) WHERE id = ? AND at > ? AND robot = 0',
-  ).run(Math.min(stayed, 4 * HOUR), Math.min(acts, 5000), id, Date.now() - 24 * HOUR);
-}
-
-const middle = (values: number[]) => (values.length ? values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)] : null);
-
-/** Everything the admin's page shows, for the last so many days and maybe one link. */
-export function report(db: DatabaseSync, days: number, link: string | null, zone: string): Report {
-  const since = Date.now() - days * 24 * HOUR;
-  const where = 'visits.at > ?1 AND (?2 IS NULL OR visits.link = ?2)';
-  const all = <T>(sql: string) => db.prepare(sql).all(since, link) as T[];
-  const one = all<{ visits: number; people: number; robots: number; measured: number; acted: number }>(
-    `SELECT coalesce(sum(robot = 0), 0) visits, count(DISTINCT CASE WHEN robot = 0 THEN person END) people, coalesce(sum(robot), 0) robots,
-            coalesce(sum(robot = 0 AND stayed IS NOT NULL), 0) measured, coalesce(sum(robot = 0 AND acts > 0), 0) acted FROM visits WHERE ${where}`,
-  )[0];
-  const returning = all<{ n: number }>(`SELECT count(*) n FROM (SELECT person FROM visits WHERE ${where} AND robot = 0 GROUP BY person HAVING count(*) > 1)`)[0].n;
-  const stays = all<{ link: string; stayed: number }>(`SELECT link, stayed FROM visits WHERE ${where} AND robot = 0 AND stayed IS NOT NULL`);
-  const times = all<{ at: number }>(`SELECT at FROM visits WHERE ${where} AND robot = 0`);
-
-  const dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: zone, dateStyle: 'short' });
-  const perDay = new Map<string, number>();
-  for (let back = days - 1; back >= 0; back--) perDay.set(dayOf.format(Date.now() - back * 24 * HOUR), 0);
-  for (const { at } of times) {
-    const day = dayOf.format(at);
-    if (perDay.has(day)) perDay.set(day, perDay.get(day)! + 1);
-  }
-  const tally = (what: string) =>
-    all<Tally>(
-      `SELECT coalesce(${what}, 'Unknown') name, count(*) visits, count(DISTINCT person) people FROM visits JOIN links ON links.id = visits.link
-       WHERE ${where} AND robot = 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 12`,
-    );
-  // The list of links ignores the chosen one, so another can be picked.
-  const links = (
-    db
-      .prepare(
-        `SELECT links.id, slug, url, place, count(visits.id) visits, count(DISTINCT visits.person) people, coalesce(sum(visits.acts > 0), 0) acted, max(visits.at) last
-         FROM links LEFT JOIN visits ON visits.link = links.id AND visits.at > ? AND robot = 0
-         WHERE owner = 'admin' AND deleted_at IS NULL GROUP BY links.id ORDER BY visits DESC, place, slug`,
-      )
-      .all(since) as Omit<LinkTally, 'stayed'>[]
-  ).map((l) => ({ ...l, stayed: middle(stays.filter((s) => s.link === l.id).map((s) => s.stayed)) }));
-
-  return {
-    ...one,
-    returning,
-    stayed: middle(stays.map((s) => s.stayed)),
-    days: [...perDay].map(([day, visits]) => ({ day, visits })),
-    links,
-    countries: tally('country'),
-    places: tally('links.place'),
-    recent: all<Visit>(
-      `SELECT visits.id, at, slug, place, person, ip, country, region, city, network, device, browser, system, came_from, robot, stayed, acts,
-              (SELECT count(*) FROM visits v WHERE v.person = visits.person AND v.robot = 0) times
-       FROM visits JOIN links ON links.id = visits.link WHERE ${where} ORDER BY at DESC LIMIT 300`,
-    ),
-  };
-}
-
-export const guests = (db: DatabaseSync, config: Config) =>
-  db
+  const language = /^[a-z]{2,3}(-[a-z\d]{2,8})*/i.exec(c.req.header('accept-language') ?? '')?.[0] ?? null;
+  const row = db
     .prepare(
-      `SELECT users.id, email, name, blocked, users.created_at, seen_at, count(links.id) links, coalesce(sum(clicks), 0) clicks
-       FROM users LEFT JOIN links ON links.owner = 'u:' || users.id AND deleted_at IS NULL WHERE email <> ? GROUP BY users.id ORDER BY seen_at DESC LIMIT 200`,
+      `INSERT INTO visits (id, link, at, person, ip, country, region, city, network, lat, lon, zone, language, device, browser, system, came_from, robot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     )
-    .all(config.adminEmail) as Guest[];
+    .get(
+      randomBytes(9).toString('base64url'), link.id, Date.now(), personOf(config, ip, agent), ip, countryName(country), region ?? null, city ?? null, network ?? null,
+      number(lat), number(lon), zone ?? null, language, device, browser, system, hostOf(c.req.header('referer')), robot,
+    );
+  return toVisit(row as VisitRow);
+}
+
+export type Stay = { v: string; stayed: number; acts: number; depth?: number; pages?: string[]; screen?: string; here?: boolean };
+
+/** t.js saying how a visit is going, every 15 seconds. The numbers only ever go up, and only for a day. */
+export function noteStay(db: DatabaseSync, { v, stayed, acts, depth, pages, screen, here }: Stay) {
+  const now = Date.now();
+  const row = db
+    .prepare(
+      `UPDATE visits SET
+         stayed = max(coalesce(stayed, 0), ?2),
+         acts = max(coalesce(acts, 0), ?3),
+         depth = max(coalesce(depth, ?4), coalesce(?4, depth)),
+         pages = coalesce(?5, pages),
+         screen = coalesce(?6, screen),
+         until = ?7,
+         robot = CASE WHEN robot = 2 AND ?3 > 0 THEN 0 ELSE robot END
+       WHERE id = ?1 AND at > ?8 AND robot <> 1 RETURNING *`,
+    )
+    .get(v, Math.min(Math.round(stayed), 4 * HOUR), Math.min(acts, 5000), depth ?? null, pages?.length ? JSON.stringify(pages) : null, screen ?? null, here ? now + 25_000 : now, now - 24 * HOUR);
+  return row && toVisit(row as VisitRow);
+}
+
+/** Everything the admin's pages are worked out from: the newest visits, and what the admin has said about people. */
+export function everything(db: DatabaseSync): Seen {
+  const visits = db.prepare('SELECT visits.* FROM visits JOIN links ON links.id = visits.link WHERE deleted_at IS NULL ORDER BY at DESC LIMIT 20000').all() as VisitRow[];
+  const people = db.prepare('SELECT * FROM people').all() as { person: string; name: string | null; counted: number }[];
+  return { now: Date.now(), visits: visits.map(toVisit), people: people.map((p) => ({ ...p, name: p.name || null, counted: p.counted === 1 })) };
+}
+
+export function describe(db: DatabaseSync, person: string, { name, counted }: Partial<Person>) {
+  db.prepare(
+    `INSERT INTO people (person, name, counted) VALUES (?1, ?2, coalesce(?3, 1))
+     ON CONFLICT (person) DO UPDATE SET name = coalesce(?2, name), counted = coalesce(?3, counted)`,
+  ).run(person, name ?? null, counted === undefined ? null : Number(counted));
+}
+
+/** Everyone else who signed in, with their links. */
+export function accounts(db: DatabaseSync, config: Config): Account[] {
+  const users = db.prepare('SELECT * FROM users WHERE email <> ? ORDER BY seen_at DESC LIMIT 500').all(config.adminEmail) as {
+    id: string; email: string; name: string; blocked: number; created_at: number; seen_at: number;
+  }[];
+  const theirs = db.prepare("SELECT id, slug, url, active, clicks, created_at made, expires_at ends FROM links WHERE owner = 'u:' || ? AND deleted_at IS NULL ORDER BY created_at DESC");
+  return users.map(({ id, email, name, blocked, created_at, seen_at }) => ({
+    id, email, name, blocked: blocked === 1, joined: created_at, seen: seen_at,
+    links: (theirs.all(id) as (Omit<AccountLink, 'on'> & { active: number })[]).map(({ active, ...link }) => ({ ...link, on: active === 1 })),
+  }));
+}
 
 /** Blocking someone signs them out and stops their links. */
 export function block(db: DatabaseSync, id: string, blocked: boolean) {
@@ -148,3 +150,6 @@ export function block(db: DatabaseSync, id: string, blocked: boolean) {
   db.prepare('DELETE FROM sessions WHERE user = ?').run(id);
   db.prepare("UPDATE links SET active = 0 WHERE owner = 'u:' || ?").run(id);
 }
+
+/** Lets the admin stop one link of someone else's. */
+export const setTheirs = (db: DatabaseSync, id: string, on: boolean) => db.prepare("UPDATE links SET active = ? WHERE id = ? AND owner LIKE 'u:%'").run(Number(on), id);

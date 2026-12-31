@@ -2,9 +2,10 @@ import { existsSync, rmSync, statSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { parse } from 'hono/utils/cookie';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { HOUR, type LiveClick } from '../shared/rules.ts';
+import { HOUR, type News } from '../shared/rules.ts';
 import { createApp, fromFront } from './app.ts';
 import { openDatabase, readConfig } from './config.ts';
+import { copyOf, health } from './health.ts';
 import { clearOld } from './links.ts';
 import { whoIs } from './who.ts';
 
@@ -14,12 +15,12 @@ const db = openDatabase(file);
 
 /** The open pages of each owner, which hear about clicks as they happen. */
 const pages = new Map<string, Set<WebSocket>>();
-function tell(owner: string, click: LiveClick) {
-  const text = JSON.stringify(click);
+function tell(owner: string, news: News) {
+  const text = JSON.stringify(news);
   for (const page of pages.get(owner) ?? []) page.send(text);
 }
 
-const app = createApp({ db, config, tell });
+const app = createApp({ db, config, tell, health: () => health(file) });
 const server = serve({ fetch: app.fetch, port: Number(process.env.PORT ?? 8080), hostname: process.env.HOST ?? '0.0.0.0' }, ({ port }) => console.log(`AeroLink on ${port}`));
 
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 100 });
@@ -43,7 +44,7 @@ server.on('upgrade', (req, socket, head) => {
 /** Clears out, and keeps a copy of the database for each day of the week. */
 function hourly() {
   clearOld(db);
-  const copy = `${file}.${new Date().getDay()}`;
+  const copy = copyOf(file, new Date().getDay());
   if (existsSync(copy) && Date.now() - statSync(copy).mtimeMs < 23 * HOUR) return;
   rmSync(copy, { force: true });
   db.prepare('VACUUM INTO ?').run(copy);

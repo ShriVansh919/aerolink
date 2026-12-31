@@ -8,8 +8,7 @@ const WARM = ['#ffe2ad', '#ff8a4f', '#e8365a', '#7d1240'];
 const channels = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 
 /** Samples a smooth curve through the values that never overshoots them, from 0 to 1. */
-function curve(values: number[], samples: number) {
-  const top = Math.max(...values, 1);
+function curve(values: number[], samples: number, top = Math.max(...values, 1)) {
   const step = values.slice(1).map((v, i) => v - values[i]);
   const slope = values.map((_, i) => {
     const [before, after] = [step[i - 1] ?? 0, step[i] ?? 0];
@@ -27,6 +26,7 @@ function curve(values: number[], samples: number) {
 /** Threads strung over the values. The top one is the data; the rest fill the space between it and the floor. */
 export function Strand({
   values,
+  top,
   threads = 24,
   slack = false,
   lens = false,
@@ -37,6 +37,8 @@ export function Strand({
   className,
 }: {
   values: number[];
+  /** The value the highest point stands for. Without it, the tallest value reaches the top. */
+  top?: number;
   threads?: number;
   /** Lets the threads hang, as they do when a link is off. */
   slack?: boolean;
@@ -138,7 +140,7 @@ export function Strand({
     const first = !world.w;
     const points = Math.max(24, Math.min(150, Math.round(w / 8)));
     Object.assign(world, { w, h, points, y: new Float32Array(threads * points), v: new Float32Array(threads * points) });
-    world.shape = curve(values, points);
+    world.shape = curve(values, points, top);
     blend(1);
     if (first && !still) {
       world.y.fill(h - 3);
@@ -148,7 +150,7 @@ export function Strand({
 
   useEffect(() => {
     if (!world.w) return;
-    world.shape = curve(values, world.points);
+    world.shape = curve(values, world.points, top);
     if (still) {
       blend(1);
       jump();

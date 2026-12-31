@@ -8,7 +8,6 @@ import {
   load,
   plainUrl,
   pointLabel,
-  putPlace,
   RANGES,
   remove,
   say,
@@ -18,6 +17,7 @@ import {
   shortUrl,
   signIn,
   signOut,
+  startOf,
   takeWaiting,
   toggle,
   useClicks,
@@ -35,19 +35,25 @@ import { QrSheet } from './ui/qr-sheet';
 import { Spool } from './ui/spool';
 import { Strand, type StrandHandle } from './ui/strand';
 import { Switch } from './ui/switch';
+import { TimeSheet } from './ui/time-sheet';
 import { useComposer } from './use-composer';
+import { length } from './words';
 
 const pill = 'press rounded-full bg-raised font-semibold hover:bg-line';
 
 export default function Dashboard() {
   const { links, failed } = useStore();
   const { link, show } = useShownLink();
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    void panel.current?.scrollTo(0, 0);
+  }, [link?.id]);
   useDemoTraffic();
   return (
     <div className="bg-side lg:grid lg:h-dvh lg:grid-cols-[384px_minmax(0,1fr)]">
       <title>Dashboard | AeroLink</title>
       <Side links={links} shown={link} show={show} />
-      <main className="flex min-h-[720px] flex-col overflow-hidden rounded-t-[32px] bg-ground lg:min-h-0 lg:rounded-l-[40px] lg:rounded-tr-none">
+      <motion.main ref={panel} layoutScroll className="relative flex min-h-[720px] flex-col overflow-hidden rounded-t-[32px] bg-ground lg:min-h-0 lg:overflow-y-auto lg:rounded-l-[40px] lg:rounded-tr-none">
         <h1 className="sr-only">Your links</h1>
         {link && <Record link={link} />}
         {links?.length === 0 && <p className="m-auto p-6 text-center font-display text-5xl font-medium tracking-[-0.03em]">Paste a link to start</p>}
@@ -59,7 +65,7 @@ export default function Dashboard() {
             </button>
           </div>
         )}
-      </main>
+      </motion.main>
     </div>
   );
 }
@@ -78,13 +84,7 @@ function Side({ links, shown, show }: { links: Link[] | null; shown?: Link; show
         <To to="/" viewTransition className="rounded font-display text-xl font-semibold">
           AeroLink
         </To>
-        {me ? (
-          me.admin && (
-            <To to="/visitors" viewTransition className={`${pill} px-5 py-2`}>
-              Visitors
-            </To>
-          )
-        ) : (
+        {!me && (
           <div className="flex items-center gap-3 text-muted">
             Demo clicks
             <Switch on={demo} onToggle={() => setDemo(!demo)} label="Demo clicks" />
@@ -111,22 +111,31 @@ function Side({ links, shown, show }: { links: Link[] | null; shown?: Link; show
         <div className="flex items-center justify-between gap-4 px-3">
           <span className="min-w-0">
             <span className="block truncate font-medium">{me.name}</span>
-            <span className="block text-muted">{me.admin ? 'Admin, no limits' : `${links?.length ?? 0} of ${GUEST_LINKS} links, ${GUEST_DAYS} days each`}</span>
+            <span className="block text-muted">
+              {links?.length ?? 0} of {GUEST_LINKS} links, {GUEST_DAYS} days each
+            </span>
           </span>
           <button onClick={() => void signOut()} className={`${pill} shrink-0 px-5 py-2`}>
             Sign out
           </button>
         </div>
       ) : (
-        canSignIn && (
-          <button onClick={() => signIn()} className="press rounded-full bg-ink px-6 py-3.5 font-semibold text-ground hover:bg-white">
-            Sign in with Google
-          </button>
-        )
+        canSignIn && <Trial />
       )}
     </aside>
   );
 }
+
+/** Tells people who have not signed in what they are looking at. */
+const Trial = () => (
+  <section className="rounded-[24px] bg-side-raised p-5">
+    <h2 className="font-display text-2xl font-medium">This is a trial</h2>
+    <p className="mt-1.5 text-pretty">The links and visitors are made up, to show how it works. Sign in to make your own.</p>
+    <button onClick={() => signIn()} className="press mt-4 w-full rounded-full bg-ink px-6 py-3.5 font-semibold text-ground hover:bg-white">
+      Sign in with Google
+    </button>
+  </section>
+);
 
 function Item({ link, shown, onShow }: { link: Link; shown: boolean; onShow: () => void }) {
   return (
@@ -140,12 +149,12 @@ function Item({ link, shown, onShow }: { link: Link; shown: boolean; onShow: () 
       <button onClick={onShow} aria-current={shown} className="group relative flex w-full items-center gap-4 rounded-[20px] px-3 py-3 text-left -outline-offset-2">
         <span className="absolute inset-0 rounded-[20px] transition-colors duration-150 group-hover:bg-side-raised/50" />
         {shown && <motion.span layoutId="shown" className="absolute inset-0 rounded-[20px] bg-side-raised" />}
-        <Spool link={link} className="relative size-11 shrink-0" />
-        <span className="relative min-w-0 flex-1">
+        <Spool link={link} className="relative z-10 size-11 shrink-0" />
+        <span className="relative z-10 min-w-0 flex-1">
           <span className="block truncate font-display text-lg font-medium">/{link.slug}</span>
           <span className="block truncate text-muted max-lg:hidden">{plainUrl(link)}</span>
         </span>
-        <span className="relative font-display text-lg font-medium">
+        <span className="relative z-10 font-display text-lg font-medium">
           <Count value={link.clicks} />
         </span>
       </button>
@@ -156,7 +165,6 @@ function Item({ link, shown, onShow }: { link: Link; shown: boolean; onShow: () 
 function Record({ link }: { link: Link }) {
   const [range, setRange] = useState<Range>('24h');
   const [showQr, setShowQr] = useState(false);
-  const admin = useStore().me?.admin;
   const values = useMemo(() => series(link, range), [link, range]);
   const total = values.reduce((a, b) => a + b, 0);
   const round = `${pill} grid size-12 place-items-center`;
@@ -169,7 +177,7 @@ function Record({ link }: { link: Link }) {
             <span className="truncate">{plainUrl(link)}</span>
             <ArrowUpRight size={18} strokeWidth={1.75} aria-hidden className="shrink-0" />
           </a>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 max-md:w-full">
             <Switch on={link.on} onToggle={() => toggle(link)} label={`/${link.slug} is live`} />
             <button onClick={() => remove(link)} aria-label={`Delete /${link.slug}`} className={`${round} ml-3`}>
               <Trash2 size={19} strokeWidth={1.75} aria-hidden />
@@ -177,7 +185,7 @@ function Record({ link }: { link: Link }) {
             <button onClick={() => setShowQr(true)} aria-label={`QR code for /${link.slug}`} className={round}>
               <QrIcon size={19} strokeWidth={1.75} aria-hidden />
             </button>
-            <CopyButton link={link} className="h-12 rounded-full px-6" />
+            <CopyButton text={shortUrl(link)} className="h-12 justify-center rounded-full max-md:flex-1 md:px-6" />
           </div>
         </div>
 
@@ -193,23 +201,90 @@ function Record({ link }: { link: Link }) {
             <LatestClick link={link} />
           </p>
           {link.expires && <p className="text-lg text-muted">Works until {new Date(link.expires).toLocaleDateString('en', { month: 'long', day: 'numeric' })}</p>}
-          {admin && (
-            <input
-              key={link.id}
-              defaultValue={link.place ?? ''}
-              onBlur={(e) => putPlace(link, e.target.value.trim())}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-              maxLength={24}
-              aria-label="Where this link is"
-              placeholder="Where is it?"
-              className="w-44 rounded-full border border-line bg-transparent px-5 py-2 text-lg placeholder:text-muted focus:border-accent focus:outline-none"
-            />
-          )}
           <RangePicker range={range} onPick={setRange} />
         </div>
       </div>
       <Chart link={link} range={range} values={values} />
+      <Visitors key={link.id} link={link} range={range} clicks={total} />
       {showQr && <QrSheet link={link} onClose={() => setShowQr(false)} />}
+    </>
+  );
+}
+
+const FEW = 8;
+
+/** Who opened the link: where from, the address, and how long they stayed. */
+function Visitors({ link, range, clicks }: { link: Link; range: Range; clicks: number }) {
+  const { openings, hour } = useStore();
+  const [all, setAll] = useState(false);
+  const [timing, setTiming] = useState(false);
+  const here = useMemo(() => openings.filter((o) => o.link === link.id && o.at >= startOf(0, range)), [openings, link.id, range, hour]);
+  const columns = 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1.4fr)_7rem]';
+  return (
+    <section className="px-6 pt-6 pb-12 md:px-12">
+      <div className="flex items-center justify-between gap-4">
+        <h2 className="font-display text-[28px] leading-10 font-medium tracking-[-0.02em]">Who opened it</h2>
+        {link.sample ? (
+          <span className="text-muted">Made-up visitors</span>
+        ) : (
+          <button onClick={() => setTiming(true)} className={`${pill} shrink-0 px-5 py-2`}>
+            {link.timed ? 'Timing is on' : 'Time their stay'}
+          </button>
+        )}
+      </div>
+      {here.length > 0 && (
+        <p aria-hidden className={`${columns} mt-4 pb-2 text-muted max-md:hidden`}>
+          <span>From</span>
+          <span>IP address</span>
+          <span className="text-right">Stayed</span>
+        </p>
+      )}
+      <ul className="max-md:mt-3">
+        <AnimatePresence initial={false}>
+          {(all ? here : here.slice(0, FEW)).map((one) => (
+            <motion.li
+              key={one.id}
+              layout="position"
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, transition: { duration: 0.1 } }}
+              className={`${columns} min-h-14 border-t border-line py-2.5 text-lg`}
+            >
+              <span className="truncate font-medium">{one.town ?? 'Somewhere'}</span>
+              <span className="text-muted tabular-nums break-all max-md:order-last max-md:text-base">{one.ip ?? 'Hidden'}</span>
+              <span className="text-right font-medium max-md:row-span-2">
+                <Stay stayed={one.stayed} since={link.sample ? one.heard : undefined} />
+              </span>
+            </motion.li>
+          ))}
+        </AnimatePresence>
+      </ul>
+      {!here.length && <p className="mt-3 text-lg text-muted">Nobody yet</p>}
+      {here.length > FEW && (
+        <button onClick={() => setAll(!all)} className={`${pill} mt-4 px-5 py-2`}>
+          {all ? 'Show fewer' : `Show ${here.length < clicks ? 'the newest' : 'all'} ${here.length}`}
+        </button>
+      )}
+      {timing && <TimeSheet link={link} onClose={() => setTiming(false)} />}
+    </section>
+  );
+}
+
+/** How long someone stayed. A made-up visitor who has just come counts up to it. */
+function Stay({ stayed, since }: { stayed: number | null; since?: number }) {
+  const [now, setNow] = useState(Date.now);
+  const spent = stayed !== null && since ? Math.min(stayed, Math.max(0, now - since)) : stayed;
+  const counting = spent !== stayed;
+  useEffect(() => {
+    if (!counting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [counting]);
+  if (spent !== null) return <Count value={length(spent)} />;
+  return (
+    <>
+      <span className="sr-only">Not known</span>
+      <span aria-hidden>–</span>
     </>
   );
 }
@@ -241,14 +316,14 @@ function RangePicker({ range, onPick }: { range: Range; onPick: (range: Range) =
       {RANGES.map((r) => (
         <button key={r} role="radio" aria-checked={r === range} onClick={() => onPick(r)} className="relative rounded-full px-5 py-2 font-medium">
           {r === range && <motion.span layoutId="range" className="absolute inset-0 rounded-full bg-line" />}
-          <span className={`relative transition-colors duration-150 ${r === range ? 'text-ink' : 'text-muted'}`}>{r}</span>
+          <span className={`relative z-10 transition-colors duration-150 ${r === range ? 'text-ink' : 'text-muted'}`}>{r}</span>
         </button>
       ))}
     </div>
   );
 }
 
-/** Fills the rest of the panel, edge to edge. It stays put between links, so one link's threads flow into the next. */
+/** Edge to edge, and as tall as the visitors below leave it. It stays put between links, so one link's threads flow into the next. */
 function Chart({ link, range, values }: { link: Link; range: Range; values: number[] }) {
   const strand = useRef<StrandHandle>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -257,7 +332,7 @@ function Chart({ link, range, values }: { link: Link; range: Range; values: numb
   const total = values.reduce((a, b) => a + b, 0);
 
   return (
-    <figure className="mt-6 flex min-h-[280px] flex-1 flex-col">
+    <figure className="mt-6 flex min-h-[clamp(300px,38vh,480px)] flex-1 flex-col">
       <div
         role="img"
         aria-label={`${total} ${total === 1 ? 'click' : 'clicks'} on /${link.slug} over the last ${range}`}

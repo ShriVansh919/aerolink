@@ -1,23 +1,20 @@
 import { MotionConfig } from 'motion/react';
-import { lazy, StrictMode, Suspense } from 'react';
+import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router';
 import './index.css';
 import { load, sayTrouble } from './links';
 import { Toast } from './ui/toast';
 
-const Start = lazy(() => import('./start'));
-const Dashboard = lazy(() => import('./dashboard'));
-const Visitors = lazy(() => import('./visitors'));
-const Privacy = lazy(() => import('./privacy'));
-const Nowhere = lazy(() => import('./nowhere'));
+/** Each page's code is fetched when it is first opened. The page before it stays until then. */
+const page = (fetch: () => Promise<{ default: React.ComponentType }>) => ({ lazy: async () => ({ Component: (await fetch()).default }), hydrateFallbackElement: <></> });
 
 const router = createBrowserRouter([
-  { path: '/', element: <Start /> },
-  { path: '/dashboard', element: <Dashboard /> },
-  { path: '/visitors', element: <Visitors /> },
-  { path: '/privacy', element: <Privacy /> },
-  { path: '*', element: <Nowhere /> },
+  { path: '/', ...page(() => import('./start')) },
+  { path: '/dashboard/*', ...page(() => import('./desk')) },
+  { path: '/visitors', element: <Navigate to="/dashboard" replace /> },
+  { path: '/privacy', ...page(() => import('./privacy')) },
+  { path: '*', ...page(() => import('./nowhere')) },
 ]);
 
 void load();
@@ -26,9 +23,8 @@ sayTrouble();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <MotionConfig reducedMotion="user" transition={{ type: 'spring', duration: 0.4, bounce: 0 }}>
-      <Suspense>
-        <RouterProvider router={router} />
-      </Suspense>
+      {/* Transitions would make a click wait for the moving threads. */}
+      <RouterProvider router={router} useTransitions={false} />
       <Toast />
     </MotionConfig>
   </StrictMode>,

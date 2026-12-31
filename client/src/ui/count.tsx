@@ -1,11 +1,12 @@
 import { AnimatePresence, motion } from 'motion/react';
 
-/** A number whose digits roll when they change. */
-export function Count({ value }: { value: number }) {
-  const digits = value.toLocaleString('en').split('');
+/** A number whose digits roll when they change. Also takes one already in words, such as 2m 10s. */
+export function Count({ value }: { value: number | string }) {
+  const text = value.toLocaleString('en');
+  const digits = text.split('');
   return (
-    <span className="inline-flex tabular-nums">
-      <span className="sr-only">{value.toLocaleString('en')}</span>
+    <span className="inline-flex whitespace-pre tabular-nums">
+      <span className="sr-only">{text}</span>
       {digits.map((digit, i) => (
         <span key={digits.length - i} aria-hidden className="relative inline-block overflow-hidden">
           <AnimatePresence mode="popLayout" initial={false}>

@@ -1,9 +1,9 @@
 import { Link as To } from 'react-router';
 
 const FACTS = [
-  ['When you open a short link', 'AeroLink counts the click. On the owner of this site’s own links, such as the ones on their resume, it also notes the time, IP address, rough location, browser, and where the click came from.'],
-  ['On the pages those links open', 'If the page is one of the owner’s own projects, it notes how long it was in view and how many clicks and scrolls there were. Not what you typed or clicked.'],
-  ['How long it is kept', 'IP addresses are erased after 90 days. Nothing is sold, shared or used for ads.'],
+  ['When you open a short link', 'AeroLink counts the click and notes the time, your IP address, and your city and country. Whoever made the link can see these. On the owner of this site’s own links, such as the ones on their resume, it also notes your time zone, network, browser, language, and where the click came from.'],
+  ['On the page it opens', 'If that page works with AeroLink, it notes how long it was in view. On the owner’s own projects it also notes how many clicks and scrolls there were, how far down you got, which of its pages you opened, and the size of your screen. Not what you typed or clicked.'],
+  ['How long it is kept', 'Links made by others end after 30 days, and everything about their visits goes with them. On the owner’s links, IP addresses are erased after 90 days. Nothing is sold or used for ads.'],
   ['If you sign in', 'Google gives AeroLink your name and email address, and nothing else. They are used to keep your links yours.'],
 ];
 

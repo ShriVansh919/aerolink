@@ -1,3 +1,6 @@
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig({ test: { include: ['server/**/*.test.ts'] } });
+export default defineConfig({
+  resolve: { alias: { '@shared': new URL('./shared', import.meta.url).pathname, '@': new URL('./client/src', import.meta.url).pathname } },
+  test: { include: ['server/**/*.test.ts', 'client/**/*.test.ts'] },
+});

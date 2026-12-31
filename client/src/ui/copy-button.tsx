@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react';
-import { say, shortUrl, type Link } from '@/links';
+import { say } from '@/links';
 import { CopyIcon } from './copy-icon';
 
-export function CopyButton({ link, className = '' }: { link: Link; className?: string }) {
+export function CopyButton({ text, className = '' }: { text: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef(0);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(shortUrl(link));
+      await navigator.clipboard.writeText(text);
     } catch {
       return say({ text: 'Your browser blocked copying' });
     }

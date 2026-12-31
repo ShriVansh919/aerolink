@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS links (
   active INTEGER NOT NULL DEFAULT 1,
   dye INTEGER NOT NULL,
   sample INTEGER NOT NULL DEFAULT 0,
+  -- Whether the page it opens runs t.js, so its visits can be timed.
+  timed INTEGER NOT NULL DEFAULT 0,
   clicks INTEGER NOT NULL DEFAULT 0,
   -- Clicks per hour as JSON, keyed by the hour since 1970, so counting one is a single update.
   hours TEXT NOT NULL DEFAULT '{}',
@@ -51,10 +53,39 @@ CREATE TABLE IF NOT EXISTS visits (
   browser TEXT NOT NULL,
   system TEXT NOT NULL,
   came_from TEXT,
+  lat REAL,
+  lon REAL,
+  zone TEXT,
+  language TEXT,
+  -- 0 for a person, 1 for a robot, 2 for what is probably one.
   robot INTEGER NOT NULL DEFAULT 0,
-  -- Filled in by t.js on the admin's own sites: time in view, and clicks, taps, keys and scrolls.
+  -- Filled in by t.js on the admin's own sites: time in view, clicks, taps, keys and scrolls, how far down they got,
+  -- the pages they opened as JSON, the size of their screen, and when they left.
   stayed INTEGER,
-  acts INTEGER
+  acts INTEGER,
+  depth INTEGER,
+  pages TEXT,
+  screen TEXT,
+  until INTEGER
 );
 CREATE INDEX IF NOT EXISTS visits_by_time ON visits (at);
 CREATE INDEX IF NOT EXISTS visits_by_link ON visits (link, at);
+
+-- One row per visit to anyone else's links, with only what they get to see. It goes when the link does.
+CREATE TABLE IF NOT EXISTS openings (
+  id TEXT PRIMARY KEY,
+  link TEXT NOT NULL REFERENCES links (id) ON DELETE CASCADE,
+  at INTEGER NOT NULL,
+  ip TEXT,
+  -- City and country.
+  town TEXT,
+  stayed INTEGER
+);
+CREATE INDEX IF NOT EXISTS openings_by_link ON openings (link, at);
+
+-- What the admin says about someone: a name, and whether their visits count.
+CREATE TABLE IF NOT EXISTS people (
+  person TEXT PRIMARY KEY,
+  name TEXT,
+  counted INTEGER NOT NULL DEFAULT 1
+);

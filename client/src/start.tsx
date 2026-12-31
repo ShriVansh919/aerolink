@@ -58,6 +58,7 @@ const FLAT = [1, 1];
 const visit = (link: Link) => fetch(`/${link.slug}`, { redirect: 'manual', cache: 'no-store' });
 
 function Hero({ link, onMade }: { link?: Link; onMade: (id: string) => void }) {
+  const { me, canSignIn } = useStore();
   const field = useRef<HTMLDivElement>(null);
   const silk = useRef<SilkHandle>(null);
   const [made, setMade] = useState(false);
@@ -107,6 +108,7 @@ function Hero({ link, onMade }: { link?: Link; onMade: (id: string) => void }) {
           <p id="hero-problem" role="alert" className="absolute top-full mt-3 pl-6 text-warn">
             {composer.problem}
           </p>
+          {!me && canSignIn && !composer.problem && <p className="absolute top-full mt-3 pl-6 text-muted">Sign in with Google to make links. Until then, this is a trial.</p>}
         </div>
       </div>
     </header>
@@ -130,7 +132,7 @@ function Made({ link, onReset }: { link: Link; onReset: () => void }) {
       <span className="mr-3 text-muted max-sm:hidden">
         <Count value={clicks} /> {clicks === 1 ? 'click' : 'clicks'}
       </span>
-      <CopyButton link={link} className="h-full rounded-[13px] px-5 text-lg" />
+      <CopyButton text={shortUrl(link)} className="h-full rounded-[13px] px-5 text-lg" />
       <button onClick={onReset} aria-label="Shorten another link" className="press grid h-full w-11 place-items-center rounded-[13px] text-muted hover:bg-raised hover:text-ink">
         <X size={20} strokeWidth={1.75} aria-hidden />
       </button>
