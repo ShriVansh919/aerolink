@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aerolink",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-01",
+  "vars": { "SERVER": "https://3-6-234-2.sslip.io" },
+  "kv_namespaces": [{ "binding": "SPARE", "id": "3343e6035b2a4684ab5437a610cebde0" }],
+  // Copies the owner's links every ten minutes, for when the server is down.
+  "triggers": { "crons": ["*/10 * * * *"] },
+  // The old version kept live clicks in a Durable Object. The server does that now.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }, { "tag": "v2", "deleted_classes": ["Live"] }],
+  "observability": { "enabled": true }
+}

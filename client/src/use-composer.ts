@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { readUrl } from '@shared/rules';
-import { shorten, type Link } from './links';
+import { shorten, signIn, useStore, type Link } from './links';
 
 /** Holds the "Paste a long link" form: what is typed, what is wrong with it, and what happens on submit. */
 export function useComposer(onMade: (link: Link) => void) {
+  const { me, canSignIn } = useStore();
   const [text, setText] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
@@ -19,6 +20,7 @@ export function useComposer(onMade: (link: Link) => void) {
       if (busy) return;
       const url = readUrl(text);
       if (!url) return setProblem(text.trim() ? 'That isn’t a web address' : 'Paste a link first');
+      if (!me && canSignIn) return signIn(url);
       setBusy(true);
       try {
         onMade(await shorten(url));

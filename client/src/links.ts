@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from 'react';
-import { HOUR, HOURS_KEPT, type Link, type LinkList, type LiveClick } from '@shared/rules';
+import { HOUR, HOURS_KEPT, type Link, type LinkList, type LiveClick, type Me } from '@shared/rules';
 
 export type { Link };
 export type Click = { key: number; link: string; from: string };
@@ -8,6 +8,9 @@ type Notice = { text: string; undo?: () => void };
 type State = {
   /** Null until the server has answered. */
   links: Link[] | null;
+  /** Who is signed in, if anyone. */
+  me: Me | null;
+  canSignIn: boolean;
   failed: boolean;
   hour: number;
   /** The newest clicks, latest first. */
@@ -16,7 +19,7 @@ type State = {
   notice: Notice | null;
 };
 
-let state: State = { links: null, failed: false, hour: 0, feed: [], demo: localStorage.getItem('demo') !== 'off', notice: null };
+let state: State = { links: null, me: null, canSignIn: false, failed: false, hour: 0, feed: [], demo: localStorage.getItem('demo') !== 'off', notice: null };
 const listeners = new Set<() => void>();
 
 function set(change: Partial<State>) {
@@ -32,7 +35,7 @@ function subscribe(tell: () => void) {
 export const useStore = () => useSyncExternalStore(subscribe, () => state);
 
 /** Talks to the server. Anything it turns down is thrown as a sentence to show. */
-async function call<T>(method: string, path: string, body?: object): Promise<T> {
+export async function call<T>(method: string, path: string, body?: object): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -50,8 +53,8 @@ async function call<T>(method: string, path: string, body?: object): Promise<T> 
 
 export async function load() {
   try {
-    const { hour, links } = await call<LinkList>('GET', '/links');
-    set({ hour, links, failed: false });
+    const { hour, links, me, canSignIn } = await call<LinkList>('GET', '/links');
+    set({ hour, links, me, canSignIn, failed: false });
     listen();
   } catch {
     set({ failed: true });
@@ -105,6 +108,35 @@ export function useClicks(onClick: (click: Click) => void) {
 
 const swap = (id: string, change: Partial<Link>) => set({ links: state.links?.map((l) => (l.id === id ? { ...l, ...change } : l)) });
 
+/** Making a link needs an account. The address waits here while Google asks who it is. */
+const WAITING = 'waiting-url';
+export function signIn(url?: string) {
+  if (url) sessionStorage.setItem(WAITING, url);
+  location.href = '/api/auth/google';
+}
+export function takeWaiting() {
+  const url = sessionStorage.getItem(WAITING);
+  sessionStorage.removeItem(WAITING);
+  return url;
+}
+export async function signOut() {
+  await call('POST', '/auth/out').catch(() => {});
+  location.href = '/';
+}
+
+const TROUBLE: Record<string, string> = {
+  off: 'Google sign-in isn’t set up yet',
+  failed: 'Google sign-in didn’t work. Try again',
+  blocked: 'This account can’t use AeroLink',
+};
+/** Says what went wrong when Google sends someone back without an account. */
+export function sayTrouble() {
+  const trouble = TROUBLE[new URLSearchParams(location.search).get('signin') ?? ''];
+  if (!trouble) return;
+  history.replaceState(null, '', location.pathname);
+  say({ text: trouble });
+}
+
 export async function shorten(url: string) {
   const link = await call<Link>('POST', '/links', { url });
   set({ links: [link, ...(state.links ?? [])] });
@@ -138,6 +170,11 @@ async function change(link: Link, body: object, show: () => void, hide: () => vo
 export function toggle(link: Link) {
   const on = !link.on;
   void change(link, { on }, () => swap(link.id, { on }), () => swap(link.id, { on: !on }));
+}
+
+export function putPlace(link: Link, place: string) {
+  const before = link.place;
+  if (place !== (before ?? '')) void change(link, { place }, () => swap(link.id, { place }), () => swap(link.id, { place: before }));
 }
 
 export function remove(link: Link) {

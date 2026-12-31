@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
-  "compilerOptions": { "lib": ["ES2024"], "types": ["@cloudflare/workers-types", "node"] },
+  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"], "types": ["node"] },
   "include": [".", "../shared"]
 }

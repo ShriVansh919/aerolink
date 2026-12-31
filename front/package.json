@@ -1,0 +1,1 @@
+{"name":"aerolink-front","private":true,"type":"module","scripts":{"check":"tsc","deploy":"tsc && wrangler deploy"},"devDependencies":{"@cloudflare/workers-types":"^5.20261229.1","typescript":"^7.1.2","wrangler":"^4.177.0"}}

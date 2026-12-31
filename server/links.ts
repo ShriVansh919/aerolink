@@ -1,81 +1,87 @@
-import { randomInt } from 'node:crypto';
-import type { Context } from 'hono';
-import { DYES, HOUR, HOURS_KEPT, type Link } from '../shared/rules.ts';
-import type { App } from './env.ts';
+import { randomInt, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { DYES, GUEST_DAYS, GUEST_LINKS, HOUR, HOURS_KEPT, type Link } from '../shared/rules.ts';
 
-/** A link as the database keeps it. See migrations/0001_links.sql. */
-type Row = {
+/** A link as the database keeps it. See schema.sql. */
+export type Row = {
   id: string;
   owner: string;
   slug: string;
   url: string;
+  place: string | null;
   active: number;
   dye: number;
   sample: number;
   clicks: number;
   hours: string;
+  expires_at: number | null;
 };
 
+export const ADMIN = 'admin';
 export const thisHour = () => Math.floor(Date.now() / HOUR);
+const LIVE = 'active = 1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?)';
 
-export function toShared({ id, slug, url, active, dye, sample, clicks, hours }: Row): Link {
+export function toShared({ id, slug, url, place, active, dye, sample, clicks, hours, expires_at }: Row): Link {
   const counts: Record<string, number> = JSON.parse(hours);
   const first = thisHour() - HOURS_KEPT + 1;
   return {
     id,
     slug,
     url,
+    place,
     on: active === 1,
     dye,
     sample: sample === 1,
     clicks,
     hours: Array.from({ length: HOURS_KEPT }, (_, i) => counts[first + i] ?? 0),
+    expires: sample ? null : expires_at,
   };
 }
 
-export async function linksOf(db: D1Database, owner: string) {
-  const found = await db
-    .prepare('SELECT * FROM links WHERE owner = ? AND deleted_at IS NULL ORDER BY created_at DESC, rowid DESC')
-    .bind(owner)
-    .all<Row>();
-  return found.results;
-}
+export const linksOf = (db: DatabaseSync, owner: string) =>
+  db
+    .prepare('SELECT * FROM links WHERE owner = ? AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > ?) ORDER BY created_at DESC, rowid DESC')
+    .all(owner, Date.now()) as Row[];
 
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const randomSlug = () => Array.from({ length: 5 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
 
-/** Saves a link under a random name, trying again if that name is in use. */
-export async function createLink(db: D1Database, owner: string, url: string) {
+/** Saves a link under a random name. Everyone but the admin has a limit, and links that end after a month. */
+export function createLink(db: DatabaseSync, owner: string, url: string): Row | 'full' {
+  const guest = owner !== ADMIN;
+  if (guest && linksOf(db, owner).length >= GUEST_LINKS) return 'full';
+  const now = Date.now();
+  const insert = db.prepare(
+    `INSERT INTO links (id, owner, slug, url, created_at, expires_at, dye)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, (SELECT count(*) FROM links WHERE owner = ?2) % ?7)
+     ON CONFLICT (slug) DO NOTHING RETURNING *`,
+  );
   for (let attempt = 0; attempt < 20; attempt++) {
-    const made = await db
-      .prepare(
-        `INSERT INTO links (id, owner, slug, url, created_at, dye)
-         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT count(*) FROM links WHERE owner = ?2) % ?6)
-         ON CONFLICT (slug) DO NOTHING RETURNING *`,
-      )
-      .bind(crypto.randomUUID(), owner, randomSlug(), url, Date.now(), DYES)
-      .first<Row>();
-    if (made) return made;
+    const made = insert.get(randomUUID(), owner, randomSlug(), url, now, guest ? now + GUEST_DAYS * 24 * HOUR : null, DYES);
+    if (made) return made as Row;
   }
   throw new Error('No free name found');
 }
 
-export type Change = { slug?: string; on?: boolean; deleted?: boolean };
+export type Change = { slug?: string; on?: boolean; deleted?: boolean; place?: string };
 
-/** Returns the changed link, null when it is not theirs, or 'taken' when the name is in use. */
-export async function changeLink(db: D1Database, owner: string, id: string, { slug, on, deleted }: Change) {
+/** Returns the changed link, null when it is not theirs, or why it can't be done. */
+export function changeLink(db: DatabaseSync, owner: string, id: string, { slug, on, deleted, place }: Change): Row | null | 'taken' | 'full' {
+  // Undo may not be used to go past the limit.
+  if (deleted === false && owner !== ADMIN && linksOf(db, owner).filter((l) => !l.sample && l.id !== id).length >= GUEST_LINKS) return 'full';
   const flag = (value?: boolean) => (value === undefined ? null : Number(value));
   try {
-    return await db
+    const row = db
       .prepare(
         `UPDATE links SET
            slug = coalesce(?3, slug),
            active = coalesce(?4, active),
-           deleted_at = CASE ?5 WHEN 1 THEN ?6 WHEN 0 THEN NULL ELSE deleted_at END
+           deleted_at = CASE ?5 WHEN 1 THEN ?6 WHEN 0 THEN NULL ELSE deleted_at END,
+           place = coalesce(?7, place)
          WHERE id = ?1 AND owner = ?2 RETURNING *`,
       )
-      .bind(id, owner, slug ?? null, flag(on), flag(deleted), Date.now())
-      .first<Row>();
+      .get(id, owner, slug ?? null, flag(on), flag(deleted), Date.now(), place ?? null);
+    return (row as Row | undefined) ?? null;
   } catch (error) {
     if (String(error).includes('UNIQUE constraint failed')) return 'taken';
     throw error;
@@ -83,31 +89,24 @@ export async function changeLink(db: D1Database, owner: string, id: string, { sl
 }
 
 /** Where a live link goes, without counting a visit. */
-export const findOpen = (db: D1Database, slug: string) =>
-  db.prepare('SELECT url FROM links WHERE slug = ? AND active = 1 AND deleted_at IS NULL').bind(slug).first<string>('url');
+export const findOpen = (db: DatabaseSync, slug: string) =>
+  db.prepare(`SELECT * FROM links WHERE slug = ? AND ${LIVE}`).get(slug, Date.now()) as Row | undefined;
 
-/**
- * Counts one click on a live link, tells its owner's open pages, and returns where the link goes.
- * Demo clicks name the link by id and owner, and only land on samples.
- */
-export async function countClick(c: Context<App>, which: { slug: string } | { id: string; owner: string }, from: string) {
-  const hour = thisHour();
-  const [where, values] = 'slug' in which ? ['slug = ?2', [which.slug]] : ['id = ?2 AND owner = ?3 AND sample = 1', [which.id, which.owner]];
-  const link = await c.env.DB.prepare(
-    `UPDATE links SET clicks = clicks + 1, hours = json_set(hours, ?1, coalesce(hours ->> ?1, 0) + 1)
-     WHERE ${where} AND active = 1 AND deleted_at IS NULL RETURNING id, owner, url`,
-  )
-    .bind(`$."${hour}"`, ...values)
-    .first<Pick<Row, 'id' | 'owner' | 'url'>>();
-  if (!link) return null;
-  c.executionCtx.waitUntil(c.env.LIVE.getByName(link.owner).tell({ link: link.id, hour, from }));
-  return link.url;
+/** Counts one click. Demo clicks name the link by id and owner, and only land on samples. */
+export function countClick(db: DatabaseSync, which: { slug: string } | { id: string; owner: string }) {
+  const [where, values] = 'slug' in which ? ['slug = ?', [which.slug]] : ['id = ? AND owner = ? AND sample = 1', [which.id, which.owner]];
+  const key = `$."${thisHour()}"`;
+  return db
+    .prepare(`UPDATE links SET clicks = clicks + 1, hours = json_set(hours, ?, coalesce(hours ->> ?, 0) + 1) WHERE ${where} AND ${LIVE} RETURNING *`)
+    .get(key, key, ...values, Date.now()) as Row | undefined;
 }
 
-/** Removes links deleted over an hour ago, and samples past their time. */
-export async function clearOld(db: D1Database) {
+/** Removes links deleted over an hour ago and links past their time, wipes old addresses, and ends old sessions. */
+export function clearOld(db: DatabaseSync, keepIpDays = 90) {
   const now = Date.now();
-  await db.prepare('DELETE FROM links WHERE deleted_at < ? OR expires_at < ?').bind(now - HOUR, now).run();
+  db.prepare('DELETE FROM links WHERE deleted_at < ? OR expires_at < ?').run(now - HOUR, now);
+  db.prepare('UPDATE visits SET ip = NULL WHERE ip IS NOT NULL AND at < ?').run(now - keepIpDays * 24 * HOUR);
+  db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(now);
 }
 
 const SAMPLES: [name: string, url: string, busy: number, peak: number][] = [
@@ -131,25 +130,20 @@ function madeUpClicks(busy: number, peak: number) {
   return { hours: JSON.stringify(hours), clicks };
 }
 
-/** Gives a new visitor five links to look at. The names that turn out to be in use are tried again with a number. */
-export async function plantSamples(db: D1Database, owner: string) {
+/** Gives someone who has not signed in five links to look at. Names in use are tried again with a number. */
+export function plantSamples(db: DatabaseSync, owner: string) {
   const now = Date.now();
-  const planted: Row[] = [];
   const insert = db.prepare(
     `INSERT INTO links (id, owner, slug, url, dye, hours, clicks, sample, created_at, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (slug) DO NOTHING RETURNING *`,
   );
-  let waiting = SAMPLES.map(([name, url, busy, peak], dye) => ({ name, url, dye, ...madeUpClicks(busy, peak) }));
-  for (let attempt = 0; waiting.length; attempt++) {
-    if (attempt > 20) throw new Error('No free names found');
-    const slug = (name: string) => (attempt ? `${name}${randomInt(10, 10 ** Math.min(attempt + 1, 5))}` : name);
-    const tried = await db.batch<Row>(
-      waiting.map(({ name, url, dye, hours, clicks }) =>
-        insert.bind(crypto.randomUUID(), owner, slug(name), url, dye, hours, clicks, now - dye * 1000, now + 60 * 24 * HOUR),
-      ),
-    );
-    planted.push(...tried.flatMap(({ results }) => results));
-    waiting = waiting.filter((_, i) => !tried[i].results.length);
-  }
-  return planted.sort((a, b) => a.dye - b.dye);
+  return SAMPLES.map(([name, url, busy, peak], dye) => {
+    const { hours, clicks } = madeUpClicks(busy, peak);
+    for (let attempt = 0; attempt <= 20; attempt++) {
+      const slug = attempt ? `${name}${randomInt(10, 10 ** Math.min(attempt + 1, 5))}` : name;
+      const made = insert.get(randomUUID(), owner, slug, url, dye, hours, clicks, now - dye * 1000, now + 7 * 24 * HOUR);
+      if (made) return made as Row;
+    }
+    throw new Error('No free names found');
+  });
 }

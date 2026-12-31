@@ -2,40 +2,45 @@
 
 A link shortener you can feel. Paste a long link, get a short one, and watch every click land the moment it happens.
 
-There is no sign-up. Each visitor gets their own links, starting with five samples.
+**[Open AeroLink](https://aerolink.shrivansh.workers.dev/gh-aerolink)**
+
+Look around with five sample links, or sign in with Google to make your own: 10 at a time, each live for 30 days.
 
 ## Run it
 
-You need Node 22.19 or newer.
+You need Node 22.19 or newer. Put this in `.env`:
 
 ```sh
-npm install
-npm run dev
+ORIGIN=http://localhost:5173
+FRONT_KEY=dev
+SECRET=dev
+ADMIN_EMAIL=you@example.com
+PORT=5174
 ```
 
-Open http://localhost:5173. Everything runs on your machine, and the data stays in `.wrangler`. No Cloudflare account is needed.
+Then run `npm install` and `npm run dev`, and open http://localhost:5173. The data stays in `.data`. Without Google keys, visitors can make links without signing in.
 
 | Command | What it does |
 | --- | --- |
 | `npm run dev` | Runs everything, with instant updates |
-| `npm test` | Tests the server inside the same runtime it uses online |
-| `npm run check` | Checks the types |
+| `npm test` | Tests the server |
 | `npm run build` | Checks the types and builds the pages |
-| `npm run deploy` | Builds, updates the online database and puts it live |
+| `./deploy.sh` | Builds and tests on the server, then starts the new version |
 
 ## How it is built
 
-**React, TypeScript, Tailwind and Motion** in `client`, a **Cloudflare Worker with Hono, D1 and a Durable Object** in `server`, and the few rules both sides share in `shared`.
+**React, TypeScript, Tailwind and Motion** in `client`, **Node, Hono and SQLite** in `server`, a small **Cloudflare Worker** in `front`, and the rules they share in `shared`.
 
 - **The threads are simulated.** Every thread on the start page is a string of 46 points, each pulled by its neighbours, drawn on a canvas at about 2 ms a frame. That is why the pointer can pluck them. See `client/src/ui/silk.tsx`.
-- **The chart is the same idea.** The clicks set where the threads want to be, and they swing there. Pick another link and its threads flow into place in the new colour. See `client/src/ui/strand.tsx`.
-- **Clicks are live from anywhere.** Each visitor has one Durable Object holding the WebSockets of their open pages. Whichever Worker counts a click tells that object, and it tells the pages. Between clicks it can sleep without dropping them. See `server/live.ts`.
+- **The chart is the same idea.** The clicks set where the threads want to be, and they swing there. See `client/src/ui/strand.tsx`.
 - **Counting is one atomic step.** Clicks are kept per hour inside the link, so recording one, checking the link is on and reading where it goes is a single `UPDATE ... RETURNING`. See `server/links.ts`.
-- **Nothing to wake up.** The start page is served as a plain file from Cloudflare's network, and the Worker has no server to boot.
-- **Private by default.** A visitor is a random key in an HttpOnly cookie, and only its hash is stored. The app stores no IP addresses.
+- **The front door keeps links working.** The app runs in Docker on one AWS server. The Worker in front holds the public address, adds the rough location of each visit, and signs every request with a key so nobody can go around it. If the server is down, it still opens the owner's links from its own copy. See `front/index.ts`.
+- **Sign-in is Google's code flow with PKCE.** Sessions are random keys, and only their hashes are stored. See `server/who.ts`.
+- **Visits are honest.** Previews, scanners and search engines are counted apart, and the owner's own clicks are left out. Pages that load the small `t.js` also report how long they were in view. See `server/visits.ts`.
+- **Privacy.** Visit details are kept only for the owner's own links, IP addresses are erased after 90 days, and [the privacy page](https://aerolink.shrivansh.workers.dev/privacy) says so.
 
 ## Put it online
 
-It is live at https://aerolink.shrivansh.workers.dev and fits Cloudflare's free plan. `npm run deploy` is all it takes.
+`server`: add `SITE` (the server's host name) and real keys to `.env`, then run `docker compose up -d`. Caddy gets the certificate.
 
-For your own copy, run `npx wrangler login` and `npx wrangler d1 create aerolink`, then put the `database_id` it prints into `wrangler.jsonc`.
+`front`: set `SERVER` in `front/wrangler.jsonc`, store the key with `npx wrangler secret put FRONT_KEY`, and run `npm run deploy`.

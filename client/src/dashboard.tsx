@@ -1,17 +1,24 @@
 import { ArrowUpRight, QrCode as QrIcon, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link as To } from 'react-router';
+import { GUEST_DAYS, GUEST_LINKS } from '@shared/rules';
 import { DYES } from './dyes';
 import {
   load,
   plainUrl,
   pointLabel,
+  putPlace,
   RANGES,
   remove,
+  say,
   series,
   setDemo,
+  shorten,
   shortUrl,
+  signIn,
+  signOut,
+  takeWaiting,
   toggle,
   useClicks,
   useDemoTraffic,
@@ -58,18 +65,31 @@ export default function Dashboard() {
 }
 
 function Side({ links, shown, show }: { links: Link[] | null; shown?: Link; show: (id: string) => void }) {
-  const { demo, failed } = useStore();
+  const { demo, failed, me, canSignIn } = useStore();
   const composer = useComposer((link) => show(link.id));
+  // Finishes the link that was typed before signing in.
+  useEffect(() => {
+    const url = me && takeWaiting();
+    if (url) void shorten(url).then((link) => show(link.id), (error: Error) => say({ text: error.message }));
+  }, [me]);
   return (
     <aside className="flex min-h-0 flex-col gap-5 p-4 pt-5">
       <div className="flex items-center justify-between px-3">
         <To to="/" viewTransition className="rounded font-display text-xl font-semibold">
           AeroLink
         </To>
-        <div className="flex items-center gap-3 text-muted">
-          Demo clicks
-          <Switch on={demo} onToggle={() => setDemo(!demo)} label="Demo clicks" />
-        </div>
+        {me ? (
+          me.admin && (
+            <To to="/visitors" viewTransition className={`${pill} px-5 py-2`}>
+              Visitors
+            </To>
+          )
+        ) : (
+          <div className="flex items-center gap-3 text-muted">
+            Demo clicks
+            <Switch on={demo} onToggle={() => setDemo(!demo)} label="Demo clicks" />
+          </div>
+        )}
       </div>
       <form noValidate onSubmit={(e) => void composer.submit(e)}>
         <div className="flex h-15 items-center gap-2 rounded-[20px] border border-edge bg-ground p-1.5 pl-5 transition-[border-color] duration-150 focus-within:border-accent">
@@ -87,6 +107,23 @@ function Side({ links, shown, show }: { links: Link[] | null; shown?: Link; show
         </AnimatePresence>
         {!links && !failed && [0, 1, 2, 3, 4].map((n) => <li key={n} className="h-[68px] shrink-0 animate-pulse rounded-[20px] bg-side-raised max-lg:w-44" />)}
       </ul>
+      {me ? (
+        <div className="flex items-center justify-between gap-4 px-3">
+          <span className="min-w-0">
+            <span className="block truncate font-medium">{me.name}</span>
+            <span className="block text-muted">{me.admin ? 'Admin, no limits' : `${links?.length ?? 0} of ${GUEST_LINKS} links, ${GUEST_DAYS} days each`}</span>
+          </span>
+          <button onClick={() => void signOut()} className={`${pill} shrink-0 px-5 py-2`}>
+            Sign out
+          </button>
+        </div>
+      ) : (
+        canSignIn && (
+          <button onClick={() => signIn()} className="press rounded-full bg-ink px-6 py-3.5 font-semibold text-ground hover:bg-white">
+            Sign in with Google
+          </button>
+        )
+      )}
     </aside>
   );
 }
@@ -119,6 +156,7 @@ function Item({ link, shown, onShow }: { link: Link; shown: boolean; onShow: () 
 function Record({ link }: { link: Link }) {
   const [range, setRange] = useState<Range>('24h');
   const [showQr, setShowQr] = useState(false);
+  const admin = useStore().me?.admin;
   const values = useMemo(() => series(link, range), [link, range]);
   const total = values.reduce((a, b) => a + b, 0);
   const round = `${pill} grid size-12 place-items-center`;
@@ -154,6 +192,19 @@ function Record({ link }: { link: Link }) {
             </span>
             <LatestClick link={link} />
           </p>
+          {link.expires && <p className="text-lg text-muted">Works until {new Date(link.expires).toLocaleDateString('en', { month: 'long', day: 'numeric' })}</p>}
+          {admin && (
+            <input
+              key={link.id}
+              defaultValue={link.place ?? ''}
+              onBlur={(e) => putPlace(link, e.target.value.trim())}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+              maxLength={24}
+              aria-label="Where this link is"
+              placeholder="Where is it?"
+              className="w-44 rounded-full border border-line bg-transparent px-5 py-2 text-lg placeholder:text-muted focus:border-accent focus:outline-none"
+            />
+          )}
           <RangePicker range={range} onPick={setRange} />
         </div>
       </div>
